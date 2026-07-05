@@ -21,6 +21,14 @@ class AppConstants {
   static const String proBonoCollection = 'pro_bono_requests';
   static const String childProfilesCollection = 'child_profiles';
   static const String caseChatsCollection = 'chats'; // Subcollection of a case
+  static const String advisorApplicationsCollection = 'advisorApplications';
+  static const String connectionRequestsCollection = 'connectionRequests';
+  static const String contactRevealsCollection = 'contactReveals';
+  static const String coparentChatsCollection = 'coparent_chats';
+  static const String visitationEventsCollection = 'visitation_events';
+  static const String extractedTextsCollection = 'extracted_texts';
+  static const String ttsRequestsCollection = 'tts_requests';
+  static const String caseBriefsCollection = 'caseBriefs';
   
   // Gemini Prompt for Advisor Matching
   static const String advisorMatchSystemInstruction = '''

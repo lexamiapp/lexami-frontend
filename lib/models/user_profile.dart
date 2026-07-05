@@ -47,6 +47,23 @@ class UserProfile {
   final double walletBalance; // Default to 0.0
   final bool isAdmin; // Admin permission
 
+  // 8. Role on the platform
+  // Values: 'litigant' | 'lawyer' | 'counsellor' | 'retired_judge'
+  final String userRole;
+
+  // 9. Professional verification state
+  // null = never submitted, 'pending' = under review, 'approved' = verified, 'rejected' = rejected
+  final String? advisorApplicationStatus;
+  final bool isPremium;
+
+  // 10. Client Discovery (litigant opt-in)
+  final bool isDiscoverable;
+  final bool discoveryTermsAccepted;
+  final DateTime? discoveryTermsAcceptedAt;
+
+  // 11. Push notifications
+  final String? fcmToken;
+
   String get displayName => (useAliasInCommunity && communityAlias != null && communityAlias!.isNotEmpty) 
       ? communityAlias! 
       : fullName;
@@ -86,6 +103,13 @@ class UserProfile {
     this.childrenCount = 0,
     this.permanentAddress,
     this.isAdmin = false,
+    this.userRole = 'litigant',
+    this.advisorApplicationStatus,
+    this.isPremium = false,
+    this.isDiscoverable = false,
+    this.discoveryTermsAccepted = false,
+    this.discoveryTermsAcceptedAt,
+    this.fcmToken,
   });
 
   UserProfile copyWith({
@@ -123,6 +147,13 @@ class UserProfile {
     int? childrenCount,
     String? permanentAddress,
     bool? isAdmin,
+    String? userRole,
+    String? advisorApplicationStatus,
+    bool? isPremium,
+    bool? isDiscoverable,
+    bool? discoveryTermsAccepted,
+    DateTime? discoveryTermsAcceptedAt,
+    String? fcmToken,
   }) {
     return UserProfile(
       uid: uid ?? this.uid,
@@ -159,6 +190,13 @@ class UserProfile {
       childrenCount: childrenCount ?? this.childrenCount,
       permanentAddress: permanentAddress ?? this.permanentAddress,
       isAdmin: isAdmin ?? this.isAdmin,
+      userRole: userRole ?? this.userRole,
+      advisorApplicationStatus: advisorApplicationStatus ?? this.advisorApplicationStatus,
+      isPremium: isPremium ?? this.isPremium,
+      isDiscoverable: isDiscoverable ?? this.isDiscoverable,
+      discoveryTermsAccepted: discoveryTermsAccepted ?? this.discoveryTermsAccepted,
+      discoveryTermsAcceptedAt: discoveryTermsAcceptedAt ?? this.discoveryTermsAcceptedAt,
+      fcmToken: fcmToken ?? this.fcmToken,
     );
   }
 
@@ -198,7 +236,24 @@ class UserProfile {
       'childrenCount': childrenCount,
       'permanentAddress': permanentAddress,
       'isAdmin': isAdmin,
+      'userRole': userRole,
+      'advisorApplicationStatus': advisorApplicationStatus,
+      'isPremium': isPremium,
+      'isDiscoverable': isDiscoverable,
+      'discoveryTermsAccepted': discoveryTermsAccepted,
+      'discoveryTermsAcceptedAt': discoveryTermsAcceptedAt?.toIso8601String(),
+      'fcmToken': fcmToken,
     };
+  }
+
+  static DateTime? _parseDateTime(dynamic v) {
+    if (v == null) return null;
+    if (v is String) return DateTime.tryParse(v);
+    try {
+      return (v as dynamic).toDate() as DateTime;
+    } catch (_) {
+      return null;
+    }
   }
 
   factory UserProfile.fromMap(Map<String, dynamic> map, String id) {
@@ -209,7 +264,7 @@ class UserProfile {
       photoUrl: map['photoUrl'],
       mobile: map['mobile'] ?? '',
       gender: map['gender'] ?? '',
-      dob: map['dob'] != null ? DateTime.tryParse(map['dob']) : null,
+      dob: _parseDateTime(map['dob']),
       fatherName: map['fatherName'] ?? '',
       motherName: map['motherName'] ?? '',
       maritalStatus: map['maritalStatus'] ?? 'Single',
@@ -233,10 +288,17 @@ class UserProfile {
       walletBalance: (map['walletBalance'] ?? 0.0).toDouble(),
       occupation: map['occupation'],
       annualIncome: (map['annualIncome'] ?? 0.0).toDouble(),
-      marriageDate: map['marriageDate'] != null ? DateTime.tryParse(map['marriageDate']) : null,
+      marriageDate: _parseDateTime(map['marriageDate']),
       childrenCount: map['childrenCount'] ?? 0,
       permanentAddress: map['permanentAddress'],
       isAdmin: map['isAdmin'] ?? false,
+      userRole: map['userRole'] ?? 'litigant',
+      advisorApplicationStatus: map['advisorApplicationStatus'],
+      isPremium: map['isPremium'] ?? false,
+      isDiscoverable: map['isDiscoverable'] ?? false,
+      discoveryTermsAccepted: map['discoveryTermsAccepted'] ?? false,
+      discoveryTermsAcceptedAt: _parseDateTime(map['discoveryTermsAcceptedAt']),
+      fcmToken: map['fcmToken'],
     );
   }
 }

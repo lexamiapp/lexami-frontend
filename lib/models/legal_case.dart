@@ -132,12 +132,30 @@ class LegalCase {
   final List<CaseExpense> expenses;
   final List<WitnessStatement> witnesses;
 
+  // CNR / eCourt fields (all optional)
+  final String? cnrNumber;
+  final String? courtName;
+  final String? district;
+  final String? state;
+  final DateTime? cnrLastSynced;
+  final DateTime? nextHearingFromCnr;
+
   double get totalSpent => expenses.fold(0.0, (sum, e) => sum + e.amount);
 
-  // Helpers for backward compatibility or aggregation
   List<Map<String, dynamic>> get allDocuments => timeline.expand((e) => e.documents).toList();
-  // Get the latest description/status from the last timeline entry
   String get latestDescription => timeline.isNotEmpty ? timeline.first.description : '';
+
+  DateTime? get nextHearing {
+    final fromTimeline = timeline
+        .where((e) => e.nextHearingDate != null && e.nextHearingDate!.isAfter(DateTime.now()))
+        .map((e) => e.nextHearingDate!)
+        .toList();
+    if (fromTimeline.isNotEmpty) {
+      fromTimeline.sort();
+      return fromTimeline.first;
+    }
+    return nextHearingFromCnr;
+  }
 
   LegalCase({
     required this.id,
@@ -150,7 +168,51 @@ class LegalCase {
     this.totalBudget = 0.0,
     this.expenses = const [],
     this.witnesses = const [],
+    this.cnrNumber,
+    this.courtName,
+    this.district,
+    this.state,
+    this.cnrLastSynced,
+    this.nextHearingFromCnr,
   });
+
+  LegalCase copyWith({
+    String? id,
+    String? userId,
+    String? title,
+    String? type,
+    String? status,
+    DateTime? createdAt,
+    List<CaseTimelineEntry>? timeline,
+    double? totalBudget,
+    List<CaseExpense>? expenses,
+    List<WitnessStatement>? witnesses,
+    String? cnrNumber,
+    String? courtName,
+    String? district,
+    String? state,
+    DateTime? cnrLastSynced,
+    DateTime? nextHearingFromCnr,
+  }) {
+    return LegalCase(
+      id: id ?? this.id,
+      userId: userId ?? this.userId,
+      title: title ?? this.title,
+      type: type ?? this.type,
+      status: status ?? this.status,
+      createdAt: createdAt ?? this.createdAt,
+      timeline: timeline ?? this.timeline,
+      totalBudget: totalBudget ?? this.totalBudget,
+      expenses: expenses ?? this.expenses,
+      witnesses: witnesses ?? this.witnesses,
+      cnrNumber: cnrNumber ?? this.cnrNumber,
+      courtName: courtName ?? this.courtName,
+      district: district ?? this.district,
+      state: state ?? this.state,
+      cnrLastSynced: cnrLastSynced ?? this.cnrLastSynced,
+      nextHearingFromCnr: nextHearingFromCnr ?? this.nextHearingFromCnr,
+    );
+  }
 
   Map<String, dynamic> toMap() {
     return {
@@ -163,6 +225,12 @@ class LegalCase {
       'totalBudget': totalBudget,
       'expenses': expenses.map((e) => e.toMap()).toList(),
       'witnesses': witnesses.map((e) => e.toMap()).toList(),
+      if (cnrNumber != null) 'cnrNumber': cnrNumber,
+      if (courtName != null) 'courtName': courtName,
+      if (district != null) 'district': district,
+      if (state != null) 'state': state,
+      if (cnrLastSynced != null) 'cnrLastSynced': Timestamp.fromDate(cnrLastSynced!),
+      if (nextHearingFromCnr != null) 'nextHearingFromCnr': Timestamp.fromDate(nextHearingFromCnr!),
     };
   }
 
@@ -213,6 +281,12 @@ class LegalCase {
       totalBudget: (map['totalBudget'] ?? 0.0).toDouble(),
       expenses: expenseList,
       witnesses: witnessList,
+      cnrNumber: map['cnrNumber'],
+      courtName: map['courtName'],
+      district: map['district'],
+      state: map['state'],
+      cnrLastSynced: (map['cnrLastSynced'] as Timestamp?)?.toDate(),
+      nextHearingFromCnr: (map['nextHearingFromCnr'] as Timestamp?)?.toDate(),
     );
   }
 }

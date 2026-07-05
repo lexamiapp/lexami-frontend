@@ -6,6 +6,7 @@ import '../services/auth_service.dart';
 import '../services/firestore_service.dart';
 import '../models/user_profile.dart';
 import '../utils/app_localizations.dart';
+import '../utils/professional_state.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:url_launcher/url_launcher.dart';
 
@@ -22,8 +23,8 @@ class AppDrawer extends StatelessWidget {
     final firestoreService = Provider.of<FirestoreService>(context, listen: false);
 
     return Drawer(
-      child: FutureBuilder<UserProfile?>(
-        future: firestoreService.getUserProfile(userId),
+      child: StreamBuilder<UserProfile?>(
+        stream: firestoreService.streamUserProfile(userId),
         builder: (context, snapshot) {
           final profile = snapshot.data;
           
@@ -60,14 +61,6 @@ class AppDrawer extends StatelessWidget {
                   context.go('/advisors');
                 },
               ),
-              ListTile(
-                leading: const Icon(LucideIcons.userPlus),
-                title: const Text('Join as Advisory'),
-                onTap: () {
-                  Navigator.pop(context);
-                  context.push('/home/register-advisor');
-                },
-              ),
               const Divider(),
               _buildDrawerItem(context, AppLocalizations.of(context)?.translate('analyze_case') ?? 'AI Case Analysis', LucideIcons.scale, '/home/ai-match'),
               _buildDrawerItem(context, AppLocalizations.of(context)?.translate('alimony_calc') ?? 'Alimony Calculator', LucideIcons.calculator, '/home/calculator'),
@@ -78,6 +71,19 @@ class AppDrawer extends StatelessWidget {
               _buildDrawerItem(context, AppLocalizations.of(context)?.translate('co_parenting') ?? 'Co-Parenting', LucideIcons.baby, '/home/custody'),
               _buildDrawerItem(context, AppLocalizations.of(context)?.translate('wallet') ?? 'My Wallet', LucideIcons.wallet, '/home/wallet'),
               const Divider(),
+              if (profile != null &&
+                  profile.professionalState != ProfessionalState.litigant &&
+                  profile.professionalState != ProfessionalState.unsubmitted &&
+                  profile.professionalState != ProfessionalState.pending)
+                ListTile(
+                  leading: const Icon(LucideIcons.searchCheck, color: Color(0xFF1E293B)),
+                  title: const Text('Find Clients',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  onTap: () {
+                    Navigator.pop(context);
+                    context.go('/home/client-discovery');
+                  },
+                ),
               if (profile?.isAdmin == true)
                 ListTile(
                   leading: const Icon(LucideIcons.shieldCheck, color: Colors.blue),
@@ -115,7 +121,7 @@ class AppDrawer extends StatelessWidget {
                   title: const Text('Download Android App', style: TextStyle(color: Colors.blue, fontWeight: FontWeight.bold)),
                   onTap: () {
                     Navigator.pop(context);
-                    launchUrl(Uri.parse('/app-release.apk'));
+                    launchUrl(Uri.parse('https://lexani-5df0d.web.app/app-release.apk'));
                   },
                 ),
               ],

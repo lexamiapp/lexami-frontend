@@ -5,6 +5,7 @@ import 'package:google_generative_ai/google_generative_ai.dart';
 import '../utils/constants.dart';
 import '../utils/quota_exception.dart';
 import '../services/quota_service.dart';
+import '../services/config_service.dart';
 import '../models/legal_knowledge.dart';
 import '../models/blog_post.dart';
 import '../models/forum_question.dart';
@@ -12,7 +13,6 @@ import '../models/legal_case.dart';
 import '../models/alimony_record.dart';
 
 class GeminiService {
-  late GenerativeModel _model;
   late String _apiKey;
 
   /// Set by the app after login so quota can be checked.
@@ -20,21 +20,27 @@ class GeminiService {
 
   final QuotaService _quota = QuotaService();
 
+  // Cache model instances by name to avoid repeated object creation.
+  final Map<String, GenerativeModel> _modelCache = {};
+
   void init(String apiKey) {
     _apiKey = apiKey.trim();
-    _model = GenerativeModel(model: 'gemini-2.5-flash', apiKey: _apiKey);
   }
 
-  /// Checks quota before every AI call. Throws [QuotaExceededException] if limit reached.
+  GenerativeModel _getModel(String name) =>
+      _modelCache.putIfAbsent(name, () => GenerativeModel(model: name, apiKey: _apiKey));
+
+  /// Atomically checks quota and records one call. Throws [QuotaExceededException]
+  /// if the daily limit is reached. Uses a single Firestore transaction to
+  /// eliminate the race condition between a separate read and write.
   Future<void> _checkAndRecord() async {
     final uid = currentUserId;
     if (uid == null || uid.isEmpty) return; // not logged in — allow (guest preview)
-    final allowed = await _quota.canMakeAiCall(uid);
+    final allowed = await _quota.checkAndConsume(uid);
     if (!allowed) {
       final status = await _quota.getStatus(uid);
       throw QuotaExceededException(status);
     }
-    await _quota.recordAiCall(uid);
   }
 
   Future<String> generateWithFallback(List<Content> content) async {
@@ -54,7 +60,7 @@ class GeminiService {
     for (var modelName in modelsToTry) {
       modelCount++;
       try {
-        final currentModel = GenerativeModel(model: modelName, apiKey: _apiKey);
+        final currentModel = _getModel(modelName);
         // 45s timeout — complex legal analysis can take time on free tier
         final response = await currentModel.generateContent(content).timeout(const Duration(seconds: 45));
         if (response.text != null && response.text!.isNotEmpty) return response.text!;
@@ -84,7 +90,7 @@ class GeminiService {
   Future<String?> _callBackendFallback(String prompt) async {
     try {
       // Backend endpoint: POST /api/analyze  (lexami-backend on Render.com)
-      const backendUrl = 'https://lexami-backend-d3t5.onrender.com';
+      final backendUrl = ConfigService.backendUrl;
       final response = await http.post(
         Uri.parse('$backendUrl/api/analyze'),
         headers: {'Content-Type': 'application/json'},
@@ -127,7 +133,7 @@ class GeminiService {
 
   /// Generic streaming method
   Stream<String> streamCustomPrompt(String instructions, String input) {
-    final content = [Content.text('/$instructions\n\nInput: $input')];
+    final content = [Content.text('$instructions\n\nInput: $input')];
     return streamWithFallback(content);
   }
 
@@ -362,7 +368,7 @@ $prompt''')
 
     for (var modelName in audioModels) {
       try {
-        final currentModel = GenerativeModel(model: modelName, apiKey: _apiKey);
+        final currentModel = _getModel(modelName);
         final response = await currentModel.generateContent(content).timeout(const Duration(seconds: 30));
         return response.text ?? 'AI Error: Transcription yielded no results.';
       } catch (e) {

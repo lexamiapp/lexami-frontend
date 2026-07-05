@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 
 import 'dart:typed_data';
-import 'package:http/http.dart' as http;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import '../models/user_profile.dart';
@@ -32,6 +31,20 @@ class FirestoreService {
   final SheetsExportService _sheets = SheetsExportService();
 
   SheetsExportService get sheets => _sheets;
+
+  // Sorts a list of Firestore document maps by createdAt descending (newest first).
+  // Avoids requiring composite indexes by doing ordering client-side.
+  static void _sortByCreatedAtDesc(List<Map<String, dynamic>> docs) {
+    docs.sort((a, b) {
+      try {
+        final aT = (a['createdAt'] as dynamic).toDate() as DateTime;
+        final bT = (b['createdAt'] as dynamic).toDate() as DateTime;
+        return bT.compareTo(aT);
+      } catch (_) {
+        return 0;
+      }
+    });
+  }
 
   // --- User Profile ---
 
@@ -109,9 +122,20 @@ class FirestoreService {
   Stream<List<AppTransaction>> streamUserTransactions(String userId) {
     return _db.collection(AppConstants.transactionsCollection)
         .where('userId', isEqualTo: userId)
-        .orderBy('timestamp', descending: true)
         .snapshots()
-        .map((snap) => snap.docs.map((doc) => AppTransaction.fromMap(doc.data(), doc.id)).toList());
+        .map((snap) {
+          final list = snap.docs
+              .map((doc) => AppTransaction.fromMap(doc.data(), doc.id))
+              .toList();
+          list.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+          return list;
+        });
+  }
+
+  Future<void> saveFcmToken(String uid, String token) async {
+    await _db.collection(AppConstants.usersCollection).doc(uid).update({
+      'fcmToken': token,
+    });
   }
 
   // --- Notifications ---
@@ -137,12 +161,19 @@ class FirestoreService {
         .where('userId', isEqualTo: userId)
         .where('isRead', isEqualTo: false)
         .get();
-    
-    final batch = _db.batch();
-    for (var doc in snap.docs) {
-      batch.update(doc.reference, {'isRead': true});
+
+    // Firestore batch limit is 500 writes — chunk to stay safe.
+    const chunkSize = 499;
+    for (var i = 0; i < snap.docs.length; i += chunkSize) {
+      final end = (i + chunkSize < snap.docs.length)
+          ? i + chunkSize
+          : snap.docs.length;
+      final batch = _db.batch();
+      for (var doc in snap.docs.sublist(i, end)) {
+        batch.update(doc.reference, {'isRead': true});
+      }
+      await batch.commit();
     }
-    await batch.commit();
   }
 
   Future<String> uploadProfilePicture(String userId, io.File file, {Uint8List? bytes}) async {
@@ -201,45 +232,72 @@ class FirestoreService {
     });
   }
 
-  Future<void> registerAdvisorFromOnboarding(Map<String, dynamic> advisorData) async {
-    final uid = advisorData['uid'] as String;
-    
-    // Store in advisors_onboarding collection for admin review (Firestore backup)
+  Stream<List<Map<String, dynamic>>> streamAdvisorApplications() {
+    return _db
+        .collection(AppConstants.advisorApplicationsCollection)
+        .snapshots()
+        .map((snap) => snap.docs
+            .map((doc) => {'id': doc.id, ...doc.data()})
+            .toList());
+  }
+
+  Future<List<Map<String, dynamic>>> getAllAdvisorApplications() async {
+    final snap = await _db
+        .collection(AppConstants.advisorApplicationsCollection)
+        .get();
+    return snap.docs.map((doc) => {'id': doc.id, ...doc.data()}).toList();
+  }
+
+  Future<void> approveAdvisorApplication(
+      String advisorId, String adminId, String adminName) async {
+    // 1. Mark the application as verified
     await _db
-        .collection('advisors_onboarding')
-        .doc(uid)
-        .set({
-          ...advisorData,
-          'createdAt': FieldValue.serverTimestamp(),
-          'updatedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
-    
-    // Mark user as pending advisor
-    await _db.collection(AppConstants.usersCollection).doc(uid).update({
-      'isAdvisor': true,
-      'isPendingAdvisor': true,
-      'advisorApplicationStatus': 'submitted',
+        .collection(AppConstants.advisorApplicationsCollection)
+        .doc(advisorId)
+        .update({
+      'verificationStatus': 'verified',
+      'isVerified': true,
+      'reviewedBy': adminId,
+      'reviewerName': adminName,
+      'reviewedAt': FieldValue.serverTimestamp(),
     });
+    // 2. Update the user's profile flags
+    await _db
+        .collection(AppConstants.usersCollection)
+        .doc(advisorId)
+        .update({
+      'isVerifiedAdvisor': true,
+      'isAdvisor': true,
+      'isPendingAdvisor': false,
+      'advisorApplicationStatus': 'approved',
+    });
+    // 3. Update the advisors collection so the advisor appears in search results.
+    //    This was the missing write — without it the advisor's isVerified flag
+    //    stays false in the collection that getAdvisorsStream() queries.
+    await _db
+        .collection(AppConstants.advisorsCollection)
+        .doc(advisorId)
+        .set({
+      'isVerified': true,
+      'verificationStatus': 'verified',
+      'reviewedBy': adminId,
+      'reviewedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
 
-    // Send data to MongoDB backend
-    try {
-      const String backendUrl = 'https://lexami-backend-d3t5.onrender.com/api/advisors/onboarding/submit';
-      
-      final response = await http.post(
-        Uri.parse(backendUrl),
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode(advisorData),
-      );
-
-      if (response.statusCode != 201) {
-        print('WARNING: Backend submission failed with status ${response.statusCode}. Data saved to Firestore only.');
-      }
-    } catch (e) {
-      print('WARNING: Could not reach backend server: $e. Data saved to Firestore only.');
-      // Data is already saved in Firestore, so we don't throw an error
-    }
+    _sheets.logAdminAction(
+      adminName: adminName,
+      action: 'APPROVE',
+      targetId: advisorId,
+      details: 'Advisor application approved',
+    );
+    await sendNotification(AppNotification(
+      id: '',
+      userId: advisorId,
+      title: 'Account Approved! 🎉',
+      body: 'Your advisor application has been verified. You can now access all professional features.',
+      createdAt: DateTime.now(),
+      type: 'advisor_approved',
+    ));
   }
 
   Future<String> uploadAdvisorDocument(String advisorId, String type, io.File file, {Uint8List? bytes}) async {
@@ -257,14 +315,77 @@ class FirestoreService {
     return await snapshot.ref.getDownloadURL();
   }
 
-  Future<String> uploadAdvisorDocumentBytes(String advisorId, String type, Uint8List bytes) async {
-    // Convert bytes to Base64 for MongoDB storage
-    String base64String = base64Encode(bytes);
-    return base64String;
+  // --- Advisor Application (Firebase Storage + Firestore) ---
+
+  /// Uploads a single credential document to Firebase Storage.
+  /// Enforces the 250 KB per-file limit to stay within the free tier.
+  /// [docKey] is the logical name of the document (e.g. 'sanad', 'photograph').
+  /// Returns the public download URL.
+  Future<String> uploadAdvisorApplicationFile(
+    String uid,
+    String docKey,
+    Uint8List bytes,
+    String contentType,
+  ) async {
+    if (bytes.length > 250000) {
+      final sizeKb = (bytes.length / 1024).toStringAsFixed(0);
+      throw Exception(
+        'File is too large ($sizeKb KB). Please compress it to under 250 KB and try again.',
+      );
+    }
+
+    final ext = contentType.contains('pdf') ? 'pdf' : 'jpg';
+    final ref = _storage
+        .ref()
+        .child('advisorDocs')
+        .child(uid)
+        .child('$docKey.$ext');
+
+    final metadata = SettableMetadata(contentType: contentType);
+    final snapshot = await ref.putData(bytes, metadata);
+    return await snapshot.ref.getDownloadURL();
+  }
+
+  /// Saves the complete advisor application to Firestore and marks the user
+  /// as having submitted an application.
+  /// [applicationData] should contain all form fields and a 'documentUrls' map.
+  Future<void> submitAdvisorApplication(
+    String uid,
+    Map<String, dynamic> applicationData,
+  ) async {
+    await _db
+        .collection(AppConstants.advisorApplicationsCollection)
+        .doc(uid)
+        .set({
+      ...applicationData,
+      'uid': uid,
+      'verificationStatus': 'pending',
+      'isVerified': false,
+      'submittedAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+
+    await _db.collection(AppConstants.usersCollection).doc(uid).update({
+      'isAdvisor': true,
+      'advisorApplicationStatus': 'pending',
+    });
+  }
+
+  Future<Advisor?> getAdvisorProfile(String uid) async {
+    final doc = await _db.collection(AppConstants.advisorsCollection).doc(uid).get();
+    if (!doc.exists) return null;
+    return Advisor.fromMap(doc.data()!, doc.id);
+  }
+
+  Future<void> updateAdvisorAvailability(String uid, {required bool isOnline, required double pricePerMin}) async {
+    await _db.collection(AppConstants.advisorsCollection).doc(uid).set({
+      'isOnline': isOnline,
+      'pricePerMin': pricePerMin,
+    }, SetOptions(merge: true));
   }
 
   Future<void> updateAdvisorStatus(String advisorId, String status, bool isVerified, String adminId, String adminName) async {
-    await _db.collection(AppConstants.advisorsCollection).doc(advisorId).update({
+    await _db.collection(AppConstants.advisorApplicationsCollection).doc(advisorId).update({
       'verificationStatus': status,
       'isVerified': isVerified,
       'reviewedBy': adminId,
@@ -284,6 +405,13 @@ class FirestoreService {
       await _db.collection(AppConstants.usersCollection).doc(advisorId).update({
         'isVerifiedAdvisor': true,
       });
+      // Mirror the verified flag into the advisors collection so search works.
+      await _db.collection(AppConstants.advisorsCollection).doc(advisorId).set({
+        'isVerified': true,
+        'verificationStatus': status,
+        'reviewedBy': adminId,
+        'reviewedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
 
       // Send Notification
       await sendNotification(AppNotification(
@@ -297,9 +425,9 @@ class FirestoreService {
     }
   }
 
-  Future<Stream<List<Advisor>>> streamPendingAdvisors({String? status}) async {
+  Stream<List<Advisor>> streamPendingAdvisors({String? status}) {
     Query query = _db.collection(AppConstants.advisorsCollection);
-    
+
     if (status != null) {
       query = query.where('verificationStatus', isEqualTo: status);
     } else {
@@ -390,6 +518,10 @@ class FirestoreService {
     await _db.collection(AppConstants.casesCollection).add(c.toMap());
   }
 
+  Future<void> updateCaseStatus(String caseId, String status) async {
+    await _db.collection(AppConstants.casesCollection).doc(caseId).update({'status': status});
+  }
+
   Future<void> addHearing(String caseId, Map<String, dynamic> hearing) async {
     await _db.collection(AppConstants.casesCollection).doc(caseId).update({
       'hearings': FieldValue.arrayUnion([hearing]),
@@ -420,6 +552,23 @@ class FirestoreService {
     });
   }
 
+  Future<void> updateCaseCnrData(String caseId, {
+    required String cnrNumber,
+    String? courtName,
+    String? district,
+    String? state,
+    DateTime? nextHearingFromCnr,
+  }) async {
+    await _db.collection(AppConstants.casesCollection).doc(caseId).update({
+      'cnrNumber': cnrNumber,
+      if (courtName != null) 'courtName': courtName,
+      if (district != null) 'district': district,
+      if (state != null) 'state': state,
+      if (nextHearingFromCnr != null) 'nextHearingFromCnr': Timestamp.fromDate(nextHearingFromCnr),
+      'cnrLastSynced': Timestamp.fromDate(DateTime.now()),
+    });
+  }
+
   Future<void> addWitnessStatement(String caseId, WitnessStatement witness) async {
     await _db.collection(AppConstants.casesCollection).doc(caseId).update({
       'witnesses': FieldValue.arrayUnion([witness.toMap()]),
@@ -428,23 +577,369 @@ class FirestoreService {
 
   Future<void> updateWitnessAnalysis(String caseId, String witnessId, String analysis) async {
     final docRef = _db.collection(AppConstants.casesCollection).doc(caseId);
-    final doc = await docRef.get();
-    if (!doc.exists) return;
+    await _db.runTransaction((tx) async {
+      final doc = await tx.get(docRef);
+      if (!doc.exists) return;
+      final witnesses =
+          List<Map<String, dynamic>>.from(doc.data()?['witnesses'] ?? []);
+      final updatedWitnesses = witnesses.map((w) {
+        if (w['id'] == witnessId) return {...w, 'aiAnalysis': analysis};
+        return w;
+      }).toList();
+      tx.update(docRef, {'witnesses': updatedWitnesses});
+    });
+  }
 
-    final witnesses = List<Map<String, dynamic>>.from(doc.data()?['witnesses'] ?? []);
-    final updatedWitnesses = witnesses.map((w) {
-      if (w['id'] == witnessId) {
-        return {...w, 'aiAnalysis': analysis};
+  Future<void> upgradeToPremium(String uid) async {
+    const premiumCost = 999.0;
+    await _db.runTransaction((tx) async {
+      final userRef = _db.collection(AppConstants.usersCollection).doc(uid);
+      final snap = await tx.get(userRef);
+      if (!snap.exists) throw Exception('User not found.');
+      final balance = (snap.data()?['walletBalance'] ?? 0.0).toDouble();
+      if (balance < premiumCost) {
+        throw Exception(
+          'Insufficient balance. Please add ₹${(premiumCost - balance).toStringAsFixed(0)} more to your wallet first.',
+        );
       }
-      return w;
-    }).toList();
+      tx.update(userRef, {
+        'walletBalance': balance - premiumCost,
+        'isPremium': true,
+        'premiumSince': FieldValue.serverTimestamp(),
+      });
+    });
+  }
 
-    await docRef.update({'witnesses': updatedWitnesses});
+  Future<Map<String, dynamic>?> getAdvisorApplication(String uid) async {
+    final doc = await _db
+        .collection(AppConstants.advisorApplicationsCollection)
+        .doc(uid)
+        .get();
+    return doc.exists ? doc.data() : null;
   }
 
   Future<void> updateAdminStatus(String userId, bool isAdmin) async {
     await _db.collection(AppConstants.usersCollection).doc(userId).update({
       'isAdmin': isAdmin,
+    });
+  }
+
+  // --- Client Discovery ---
+
+  Future<void> acceptDiscoveryTermsAndEnable(String uid) async {
+    await _db.collection(AppConstants.usersCollection).doc(uid).update({
+      'discoveryTermsAccepted': true,
+      'discoveryTermsAcceptedAt': FieldValue.serverTimestamp(),
+      'isDiscoverable': true,
+    });
+  }
+
+  Future<void> setDiscoverable(String uid, bool value) async {
+    await _db.collection(AppConstants.usersCollection).doc(uid).update({
+      'isDiscoverable': value,
+    });
+  }
+
+  Stream<List<UserProfile>> streamDiscoverableLitigants({int limit = 50}) {
+    // Single-field filter only — avoids composite index requirement.
+    // Extra conditions (userRole, discoveryTermsAccepted) are applied client-side.
+    return _db
+        .collection(AppConstants.usersCollection)
+        .where('isDiscoverable', isEqualTo: true)
+        .limit(limit)
+        .snapshots()
+        .map((snap) => snap.docs
+            .where((d) {
+              final data = d.data();
+              return data['userRole'] == 'litigant' &&
+                  data['discoveryTermsAccepted'] == true;
+            })
+            .map((d) => UserProfile.fromMap(d.data(), d.id))
+            .toList());
+  }
+
+  Future<void> sendConnectionRequest({
+    required String fromUid,
+    required String toUid,
+    required String fromName,
+    required String fromRole,
+    required String message,
+  }) async {
+    await _db.collection(AppConstants.connectionRequestsCollection).add({
+      'fromUid': fromUid,
+      'toUid': toUid,
+      'fromName': fromName,
+      'fromRole': fromRole,
+      'type': 'consultation_request',
+      'message': message,
+      'status': 'pending',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Future<bool> hasAlreadySentRequest(String fromUid, String toUid) async {
+    // Single-field filter only to avoid composite index requirement.
+    // toUid and status are checked client-side.
+    final snap = await _db
+        .collection(AppConstants.connectionRequestsCollection)
+        .where('fromUid', isEqualTo: fromUid)
+        .get();
+    return snap.docs.any((d) {
+      final data = d.data();
+      return data['toUid'] == toUid &&
+          (data['status'] == 'pending' || data['status'] == 'accepted');
+    });
+  }
+
+  Future<void> revealContact(String professionalUid, String litigantUid) async {
+    const revealCost = 49.0;
+    const professionalRoles = {'lawyer', 'counsellor', 'retired_judge'};
+    final txRecordRef = _db.collection(AppConstants.transactionsCollection).doc();
+    await _db.runTransaction((tx) async {
+      final profRef =
+          _db.collection(AppConstants.usersCollection).doc(professionalUid);
+      final profSnap = await tx.get(profRef);
+      if (!profSnap.exists) {
+        throw Exception('User not found.');
+      }
+      final role = profSnap.data()?['userRole'] as String? ?? '';
+      if (!professionalRoles.contains(role)) {
+        throw Exception('Only verified professionals can reveal contacts.');
+      }
+      final balance = (profSnap.data()?['walletBalance'] ?? 0.0).toDouble();
+      if (balance < revealCost) {
+        throw Exception(
+            'Insufficient wallet balance. Please recharge your wallet.');
+      }
+      final revealRef = _db
+          .collection(AppConstants.contactRevealsCollection)
+          .doc(professionalUid)
+          .collection('reveals')
+          .doc(litigantUid);
+      tx.update(profRef, {'walletBalance': balance - revealCost});
+      tx.set(revealRef, {
+        'revealedAt': FieldValue.serverTimestamp(),
+        'cost': revealCost,
+        'litigantUid': litigantUid,
+      });
+      tx.set(txRecordRef, {
+        'userId': professionalUid,
+        'amount': revealCost,
+        'type': 'debit',
+        'category': 'contact_reveal',
+        'timestamp': DateTime.now().toIso8601String(),
+        'relatedId': litigantUid,
+        'description': 'Contact Reveal',
+      });
+    });
+  }
+
+  Future<bool> isContactRevealed(
+      String professionalUid, String litigantUid) async {
+    final doc = await _db
+        .collection(AppConstants.contactRevealsCollection)
+        .doc(professionalUid)
+        .collection('reveals')
+        .doc(litigantUid)
+        .get();
+    return doc.exists;
+  }
+
+  Stream<List<Map<String, dynamic>>> streamMyConnections(String uid) {
+    final sent = _db
+        .collection(AppConstants.connectionRequestsCollection)
+        .where('fromUid', isEqualTo: uid)
+        .snapshots()
+        .map((s) => s.docs
+            .where((d) => d.data()['status'] == 'accepted')
+            .map((d) => {'id': d.id, ...d.data()})
+            .toList());
+
+    final received = _db
+        .collection(AppConstants.connectionRequestsCollection)
+        .where('toUid', isEqualTo: uid)
+        .snapshots()
+        .map((s) => s.docs
+            .where((d) => d.data()['status'] == 'accepted')
+            .map((d) => {'id': d.id, ...d.data()})
+            .toList());
+
+    return Rx.combineLatest2<List<Map<String, dynamic>>, List<Map<String, dynamic>>,
+        List<Map<String, dynamic>>>(sent, received, (a, b) => [...a, ...b]);
+  }
+
+  Stream<List<Map<String, dynamic>>> streamDirectMessages(String chatId) {
+    return _db
+        .collection('directChats')
+        .doc(chatId)
+        .collection('messages')
+        .orderBy('sentAt', descending: false)
+        .snapshots()
+        .map((s) => s.docs.map((d) => {'id': d.id, ...d.data()}).toList());
+  }
+
+  Future<void> sendDirectMessage({
+    required String chatId,
+    required String senderUid,
+    required String senderName,
+    required String text,
+  }) async {
+    await _db.collection('directChats').doc(chatId).collection('messages').add({
+      'senderUid': senderUid,
+      'senderName': senderName,
+      'text': text,
+      'sentAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  // ── Case Briefs ────────────────────────────────────────────────────────────
+
+  Future<void> postCaseBrief({
+    required String uid,
+    required bool isAnonymous,
+    required String displayName,
+    required String caseType,
+    required String brief,
+    required String city,
+    required String urgency,
+  }) async {
+    await _db.collection(AppConstants.caseBriefsCollection).add({
+      'uid': uid,
+      'isAnonymous': isAnonymous,
+      'displayName': isAnonymous ? 'Anonymous' : displayName,
+      'caseType': caseType,
+      'brief': brief,
+      'city': city,
+      'urgency': urgency,
+      'status': 'open',
+      'pitchCount': 0,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Stream<List<Map<String, dynamic>>> streamOpenCaseBriefs() {
+    return _db
+        .collection(AppConstants.caseBriefsCollection)
+        .where('status', isEqualTo: 'open')
+        .snapshots()
+        .map((s) {
+          final docs = s.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+          _sortByCreatedAtDesc(docs);
+          return docs;
+        });
+  }
+
+  Stream<List<Map<String, dynamic>>> streamMyBriefs(String uid) {
+    return _db
+        .collection(AppConstants.caseBriefsCollection)
+        .where('uid', isEqualTo: uid)
+        .snapshots()
+        .map((s) {
+          final docs = s.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+          _sortByCreatedAtDesc(docs);
+          return docs;
+        });
+  }
+
+  Future<void> closeCaseBrief(String briefId) async {
+    await _db
+        .collection(AppConstants.caseBriefsCollection)
+        .doc(briefId)
+        .update({'status': 'closed'});
+  }
+
+  Future<bool> hasPitchedLitigant(String advisorUid, String litigantUid) async {
+    // Single-field filter only to avoid composite index requirement.
+    // toUid and type are checked client-side.
+    final snap = await _db
+        .collection(AppConstants.connectionRequestsCollection)
+        .where('fromUid', isEqualTo: advisorUid)
+        .get();
+    return snap.docs.any((d) {
+      final data = d.data();
+      return data['toUid'] == litigantUid && data['type'] == 'pitch';
+    });
+  }
+
+  Future<void> sendPitch({
+    required String advisorUid,
+    required String advisorName,
+    required String advisorRole,
+    required String litigantUid,
+    required String message,
+    double? advisorRate,
+    String? caseBriefId,
+  }) async {
+    final batch = _db.batch();
+    final reqRef = _db.collection(AppConstants.connectionRequestsCollection).doc();
+    batch.set(reqRef, {
+      'fromUid': advisorUid,
+      'toUid': litigantUid,
+      'fromName': advisorName,
+      'fromRole': advisorRole,
+      'type': 'pitch',
+      'message': message,
+      'advisorRate': advisorRate,
+      'caseBriefId': caseBriefId,
+      'status': 'pending',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    if (caseBriefId != null) {
+      final briefRef = _db.collection(AppConstants.caseBriefsCollection).doc(caseBriefId);
+      batch.update(briefRef, {'pitchCount': FieldValue.increment(1)});
+    }
+    await batch.commit();
+  }
+
+  Stream<List<Map<String, dynamic>>> streamIncomingPendingRequests(String uid) {
+    return _db
+        .collection(AppConstants.connectionRequestsCollection)
+        .where('toUid', isEqualTo: uid)
+        .snapshots()
+        .map((s) {
+          final docs = s.docs
+              .where((d) => d.data()['status'] == 'pending')
+              .map((d) => {'id': d.id, ...d.data()})
+              .toList();
+          _sortByCreatedAtDesc(docs);
+          return docs;
+        });
+  }
+
+  Stream<List<Map<String, dynamic>>> streamOutgoingPendingRequests(String uid) {
+    return _db
+        .collection(AppConstants.connectionRequestsCollection)
+        .where('fromUid', isEqualTo: uid)
+        .snapshots()
+        .map((s) {
+          final docs = s.docs
+              .where((d) => d.data()['status'] == 'pending')
+              .map((d) => {'id': d.id, ...d.data()})
+              .toList();
+          _sortByCreatedAtDesc(docs);
+          return docs;
+        });
+  }
+
+  // ── Connection Requests (legacy stream kept for compat) ─────────────────────
+
+  Stream<List<Map<String, dynamic>>> streamConnectionRequests(
+      String litigantUid) {
+    return _db
+        .collection(AppConstants.connectionRequestsCollection)
+        .where('toUid', isEqualTo: litigantUid)
+        .snapshots()
+        .map((snap) {
+          final docs = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+          _sortByCreatedAtDesc(docs);
+          return docs;
+        });
+  }
+
+  Future<void> respondToConnectionRequest(String requestId, bool accept) async {
+    await _db.collection(AppConstants.connectionRequestsCollection).doc(requestId).update({
+      'status': accept ? 'accepted' : 'rejected',
+      'respondedAt': FieldValue.serverTimestamp(),
     });
   }
 
@@ -454,12 +949,11 @@ class FirestoreService {
         .where('userId', isEqualTo: userId)
         .snapshots()
         .map((snapshot) {
-          final cases = snapshot.docs
-            .map((doc) => LegalCase.fromMap(doc.data(), doc.id))
-            .toList();
-          // Sort client-side to avoid composite index requirement
-          cases.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-          return cases;
+          final list = snapshot.docs
+              .map((doc) => LegalCase.fromMap(doc.data(), doc.id))
+              .toList();
+          list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+          return list;
         });
   }
 
@@ -488,21 +982,23 @@ class FirestoreService {
 
   Future<void> likeForumQuestion(String questionId, String userId) async {
     final ref = _db.collection(AppConstants.forumCollection).doc(questionId);
-    final snap = await ref.get();
-    if (!snap.exists) return;
-
-    final List<dynamic> likedBy = (snap.data() as Map<String, dynamic>)['likedBy'] ?? [];
-    if (likedBy.contains(userId)) {
-      await ref.update({
-        'likesCount': FieldValue.increment(-1),
-        'likedBy': FieldValue.arrayRemove([userId]),
-      });
-    } else {
-      await ref.update({
-        'likesCount': FieldValue.increment(1),
-        'likedBy': FieldValue.arrayUnion([userId]),
-      });
-    }
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      if (!snap.exists) return;
+      final List<dynamic> likedBy =
+          (snap.data() as Map<String, dynamic>)['likedBy'] ?? [];
+      if (likedBy.contains(userId)) {
+        tx.update(ref, {
+          'likesCount': FieldValue.increment(-1),
+          'likedBy': FieldValue.arrayRemove([userId]),
+        });
+      } else {
+        tx.update(ref, {
+          'likesCount': FieldValue.increment(1),
+          'likedBy': FieldValue.arrayUnion([userId]),
+        });
+      }
+    });
   }
 
   Future<void> addForumComment(ForumComment comment) async {
@@ -575,14 +1071,12 @@ class FirestoreService {
     return _db
         .collection(AppConstants.historyCollection)
         .where('userId', isEqualTo: userId)
+        .orderBy('createdAt', descending: true)
+        .limit(100)
         .snapshots()
-        .map((snapshot) {
-          final history = snapshot.docs
+        .map((snapshot) => snapshot.docs
             .map((doc) => AnalysisHistory.fromMap(doc.data(), doc.id))
-            .toList();
-          history.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-          return history;
-        });
+            .toList());
   }
 
   // --- Alimony Tracker ---
@@ -653,8 +1147,9 @@ class FirestoreService {
     if (storageUrl != null && storageUrl.isNotEmpty) {
       try {
         await FirebaseStorage.instance.refFromURL(storageUrl).delete();
-      } catch (e) {
-        print('Error deleting storage file: $e');
+      } catch (_) {
+        // Storage deletion failure is non-critical — the Firestore record is
+        // already removed. Orphaned files are cleaned up by a scheduled job.
       }
     }
   }
@@ -717,6 +1212,15 @@ class FirestoreService {
     return _db
         .collection(AppConstants.blogsCollection)
         .where('isApproved', isEqualTo: true)
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .map((snapshot) => snapshot.docs.map((doc) => BlogPost.fromMap(doc.data(), doc.id)).toList());
+  }
+
+  Stream<List<BlogPost>> streamMyBlogs(String authorId) {
+    return _db
+        .collection(AppConstants.blogsCollection)
+        .where('authorId', isEqualTo: authorId)
         .orderBy('createdAt', descending: true)
         .snapshots()
         .map((snapshot) => snapshot.docs.map((doc) => BlogPost.fromMap(doc.data(), doc.id)).toList());
@@ -817,23 +1321,22 @@ class FirestoreService {
         .collection(AppConstants.channelPostsCollection)
         .doc(postId);
 
-    final postSnap = await postRef.get();
-    if (!postSnap.exists) return;
-
-    final List<dynamic> likedBy = postSnap.data()?['likedBy'] ?? [];
-    if (likedBy.contains(userId)) {
-      // Unlike
-      await postRef.update({
-        'likesCount': FieldValue.increment(-1),
-        'likedBy': FieldValue.arrayRemove([userId]),
-      });
-    } else {
-      // Like
-      await postRef.update({
-        'likesCount': FieldValue.increment(1),
-        'likedBy': FieldValue.arrayUnion([userId]),
-      });
-    }
+    await _db.runTransaction((tx) async {
+      final postSnap = await tx.get(postRef);
+      if (!postSnap.exists) return;
+      final List<dynamic> likedBy = postSnap.data()?['likedBy'] ?? [];
+      if (likedBy.contains(userId)) {
+        tx.update(postRef, {
+          'likesCount': FieldValue.increment(-1),
+          'likedBy': FieldValue.arrayRemove([userId]),
+        });
+      } else {
+        tx.update(postRef, {
+          'likesCount': FieldValue.increment(1),
+          'likedBy': FieldValue.arrayUnion([userId]),
+        });
+      }
+    });
   }
 
   Future<void> repostChannelPost(String originalChannelId, String originalPostId, String userId, String userChannelId, String userChannelName, String? userChannelImage, {String? thoughts}) async {
@@ -1020,11 +1523,17 @@ class FirestoreService {
     return CombineLatestStream.combine2(s1, s2, (QuerySnapshot q1, QuerySnapshot q2) {
       if (q1.docs.isNotEmpty) {
         final data = q1.docs.first.data() as Map<String, dynamic>;
-        return ConnectionStatus.values.firstWhere((e) => e.name == data['status']);
+        return ConnectionStatus.values.firstWhere(
+          (e) => e.name == data['status'],
+          orElse: () => ConnectionStatus.pending,
+        );
       }
       if (q2.docs.isNotEmpty) {
         final data = q2.docs.first.data() as Map<String, dynamic>;
-        return ConnectionStatus.values.firstWhere((e) => e.name == data['status']);
+        return ConnectionStatus.values.firstWhere(
+          (e) => e.name == data['status'],
+          orElse: () => ConnectionStatus.pending,
+        );
       }
       return null;
     });
@@ -1099,47 +1608,62 @@ class FirestoreService {
 
   Future<List<LegalStatute>> retrieveRelevantStatutes(List<String> keywords) async {
     if (keywords.isEmpty) return [];
-    final snap = await _db.collection(AppConstants.statutesCollection).get();
-    return snap.docs
-        .map((doc) => LegalStatute.fromMap(doc.data(), doc.id))
-        .where((s) => s.keywords.any((k) => keywords.contains(k.toLowerCase())))
-        .toList();
+    // arrayContainsAny supports max 10 values; push filtering to Firestore index.
+    final snap = await _db
+        .collection(AppConstants.statutesCollection)
+        .where('keywords', arrayContainsAny: keywords.take(10).toList())
+        .limit(20)
+        .get();
+    return snap.docs.map((doc) => LegalStatute.fromMap(doc.data(), doc.id)).toList();
   }
 
   Future<List<LandmarkJudgment>> retrieveRelevantJudgments(List<String> keywords) async {
     if (keywords.isEmpty) return [];
-    final snap = await _db.collection(AppConstants.judgmentsCollection).get();
-    return snap.docs
-        .map((doc) => LandmarkJudgment.fromMap(doc.data(), doc.id))
-        .where((j) => j.applicableSections.any((s) => keywords.any((k) => s.toLowerCase().contains(k.toLowerCase()))))
-        .toList();
+    final snap = await _db
+        .collection(AppConstants.judgmentsCollection)
+        .where('applicableSections', arrayContainsAny: keywords.take(10).toList())
+        .limit(20)
+        .get();
+    return snap.docs.map((doc) => LandmarkJudgment.fromMap(doc.data(), doc.id)).toList();
   }
 
   Future<List<LegalStatute>> getStatutes() async {
-    final snap = await _db.collection(AppConstants.statutesCollection).get();
+    final snap = await _db.collection(AppConstants.statutesCollection).limit(100).get();
     return snap.docs.map((doc) => LegalStatute.fromMap(doc.data(), doc.id)).toList();
   }
 
   Future<List<LandmarkJudgment>> getJudgments() async {
-    final snap = await _db.collection(AppConstants.judgmentsCollection).get();
+    final snap = await _db.collection(AppConstants.judgmentsCollection).limit(100).get();
     return snap.docs.map((doc) => LandmarkJudgment.fromMap(doc.data(), doc.id)).toList();
   }
 
   Future<List<BlogPost>> retrieveRelevantBlogs(List<String> keywords) async {
     if (keywords.isEmpty) return [];
-    final snap = await _db.collection(AppConstants.blogsCollection).where('isApproved', isEqualTo: true).get();
+    // Blogs don't have a keywords array — fetch recent approved blogs and filter
+    // client-side with a hard cap to avoid unbounded reads.
+    final snap = await _db
+        .collection(AppConstants.blogsCollection)
+        .where('isApproved', isEqualTo: true)
+        .orderBy('createdAt', descending: true)
+        .limit(50)
+        .get();
     return snap.docs
         .map((doc) => BlogPost.fromMap(doc.data(), doc.id))
-        .where((b) => keywords.any((k) => b.title.toLowerCase().contains(k.toLowerCase()) || b.content.toLowerCase().contains(k.toLowerCase())))
+        .where((b) => keywords.any((k) =>
+            b.title.toLowerCase().contains(k.toLowerCase()) ||
+            b.content.toLowerCase().contains(k.toLowerCase())))
         .toList();
   }
 
   Future<List<ForumQuestion>> retrieveRelevantForumQuestions(List<String> keywords) async {
     if (keywords.isEmpty) return [];
-    final snap = await _db.collection(AppConstants.forumCollection).get();
+    final snap = await _db
+        .collection(AppConstants.forumCollection)
+        .where('tags', arrayContainsAny: keywords.take(10).toList())
+        .limit(20)
+        .get();
     return snap.docs
         .map((doc) => ForumQuestion.fromMap(doc.data(), doc.id))
-        .where((q) => keywords.any((k) => q.title.toLowerCase().contains(k.toLowerCase()) || q.tags.any((t) => t.toLowerCase().contains(k.toLowerCase()))))
         .toList();
   }
 
@@ -1201,20 +1725,10 @@ class FirestoreService {
   }
 
   Future<String> queueTts({required String text, required String languageCode}) async {
-    // The extension is configured to listen to 'analysis_history' (as per summary).
-    // It likely looks for a field to convert. Let's assume 'text' or 'result'.
-    // And 'languageCode' might be needed if extension supports dynamic language selection per doc,
-    // or it uses the global config. The summary said "Hindi language (hi-IN)" was configured globally?
-    // If globally 'hi-IN', it might ignore 'en'. 
-    // However, usually TTS extensions allow overriding language in the document fields.
-    
-    final docRef = await _db.collection(AppConstants.historyCollection).add({
-      'userId': 'temp_tts_request', // Or current user
-      'caseType': 'TTS_Request', // Mark as TTS so we can filter if needed
-      'summary': 'Audio Request',
-      'result': text, // The text to speak. The extension likely reads this.
-      'text': text, // Just in case it looks for 'text'
-      'language': languageCode, // Try to override language
+    // TTS requests go to their own dedicated collection — not analysis_history.
+    final docRef = await _db.collection(AppConstants.ttsRequestsCollection).add({
+      'text': text,
+      'language': languageCode,
       'createdAt': FieldValue.serverTimestamp(),
       'status': 'PENDING',
     });
@@ -1222,7 +1736,7 @@ class FirestoreService {
   }
   
   Stream<DocumentSnapshot> streamTtsResult(String docId) {
-    return _db.collection(AppConstants.historyCollection).doc(docId).snapshots();
+    return _db.collection(AppConstants.ttsRequestsCollection).doc(docId).snapshots();
   }
 
   Stream<DocumentSnapshot> streamAiRequest(String requestId) {
@@ -1277,7 +1791,7 @@ class FirestoreService {
     // The extracted_texts collection often uses the storage path specifically or stores it in 'file'
     // Common configuration is path matching. 
     // Let's assume the extension writes to a document where field 'file' == storagePath
-    return _db.collection('extracted_texts')
+    return _db.collection(AppConstants.extractedTextsCollection)
         .where('file', isEqualTo: gsPath(storagePath)) // Helper to ensure gs:// prefix if needed
         .snapshots()
         .map((snap) => snap.docs.isNotEmpty ? snap.docs.first : null);
@@ -1332,13 +1846,22 @@ class FirestoreService {
 
   // --- Child Custody & Co-Parenting ---
 
-  Future<void> saveChildProfile(String userId, CaseChildProfile profile) async {
-    await _db
+  /// Saves a child profile and returns the document ID.
+  /// When profile.id is empty a new document is auto-created and its ID is
+  /// returned so the caller can update the local object and avoid duplicates.
+  Future<String> saveChildProfile(String userId, CaseChildProfile profile) async {
+    final collRef = _db
         .collection(AppConstants.usersCollection)
         .doc(userId)
-        .collection(AppConstants.childProfilesCollection)
-        .doc(profile.id.isEmpty ? null : profile.id)
-        .set(profile.toMap(), SetOptions(merge: true));
+        .collection(AppConstants.childProfilesCollection);
+
+    if (profile.id.isEmpty) {
+      final docRef = await collRef.add(profile.toMap());
+      return docRef.id;
+    } else {
+      await collRef.doc(profile.id).set(profile.toMap(), SetOptions(merge: true));
+      return profile.id;
+    }
   }
 
   Stream<List<CaseChildProfile>> streamChildProfiles(String userId) {
@@ -1356,7 +1879,7 @@ class FirestoreService {
     final ref = await _db
         .collection(AppConstants.usersCollection)
         .doc(userId)
-        .collection('visitation_events')
+        .collection(AppConstants.visitationEventsCollection)
         .add({...event, 'createdAt': FieldValue.serverTimestamp()});
     return ref.id;
   }
@@ -1365,7 +1888,7 @@ class FirestoreService {
     await _db
         .collection(AppConstants.usersCollection)
         .doc(userId)
-        .collection('visitation_events')
+        .collection(AppConstants.visitationEventsCollection)
         .doc(eventId)
         .delete();
   }
@@ -1374,7 +1897,7 @@ class FirestoreService {
     return _db
         .collection(AppConstants.usersCollection)
         .doc(userId)
-        .collection('visitation_events')
+        .collection(AppConstants.visitationEventsCollection)
         .orderBy('date')
         .snapshots()
         .map((snap) => snap.docs.map((doc) => <String, dynamic>{...doc.data(), 'id': doc.id}).toList());
@@ -1385,7 +1908,7 @@ class FirestoreService {
   /// Returns or creates a co-parent chat room keyed by sorted UIDs.
   Future<String> getOrCreateCoParentRoom(String myUid, String partnerUid) async {
     final roomId = ([myUid, partnerUid]..sort()).join('_');
-    final ref = _db.collection('coparent_chats').doc(roomId);
+    final ref = _db.collection(AppConstants.coparentChatsCollection).doc(roomId);
     final snap = await ref.get();
     if (!snap.exists) {
       await ref.set({
@@ -1400,7 +1923,7 @@ class FirestoreService {
   /// Finds an existing co-parent room for the given user (if any).
   Future<String?> getExistingCoParentRoom(String myUid) async {
     final snap = await _db
-        .collection('coparent_chats')
+        .collection(AppConstants.coparentChatsCollection)
         .where('participants', arrayContains: myUid)
         .limit(1)
         .get();
@@ -1409,7 +1932,7 @@ class FirestoreService {
 
   Future<void> sendCoParentMessage(String roomId, Map<String, dynamic> message) async {
     await _db
-        .collection('coparent_chats')
+        .collection(AppConstants.coparentChatsCollection)
         .doc(roomId)
         .collection('messages')
         .add({...message, 'timestamp': FieldValue.serverTimestamp()});
@@ -1417,7 +1940,7 @@ class FirestoreService {
 
   Stream<List<Map<String, dynamic>>> streamCoParentMessages(String roomId) {
     return _db
-        .collection('coparent_chats')
+        .collection(AppConstants.coparentChatsCollection)
         .doc(roomId)
         .collection('messages')
         .orderBy('timestamp')

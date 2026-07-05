@@ -19,6 +19,8 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import '../widgets/evidence_selector.dart';
+import '../widgets/case_selector_widget.dart';
+import '../models/legal_case.dart' show LegalCase, WitnessStatement;
 
 class VoiceToTextScreen extends StatefulWidget {
   const VoiceToTextScreen({super.key});
@@ -39,6 +41,8 @@ class _VoiceToTextScreenState extends State<VoiceToTextScreen> with SingleTicker
   final List<PlatformFile> _attachedDocuments = [];
   bool _isPickingDocument = false;
   List<Map<String, dynamic>> _selectedVaultEvidence = [];
+  LegalCase? _linkedCase;
+  bool _isSavingToCase = false;
 
   final Map<String, String> _languageCodes = {
     'English': 'en-US',
@@ -56,6 +60,11 @@ class _VoiceToTextScreenState extends State<VoiceToTextScreen> with SingleTicker
       vsync: this,
       duration: const Duration(seconds: 1),
     )..repeat(reverse: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final picked = await CaseSelectorWidget.showPicker(context);
+      if (mounted && picked != null) setState(() => _linkedCase = picked);
+    });
   }
 
   void _toggleRecording() async {
@@ -179,6 +188,41 @@ class _VoiceToTextScreenState extends State<VoiceToTextScreen> with SingleTicker
     setState(() => _attachedDocuments.removeAt(index));
   }
 
+  Future<void> _saveTranscriptToCase() async {
+    final text = _evidenceController.text.trim();
+    final caseRef = _linkedCase;
+    if (text.isEmpty || caseRef == null) return;
+
+    setState(() => _isSavingToCase = true);
+    try {
+      final firestore = Provider.of<FirestoreService>(context, listen: false);
+      final witness = WitnessStatement(
+        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        name: 'Voice Transcript',
+        relation: 'Plaintiff Witness',
+        statement: text,
+        date: DateTime.now(),
+      );
+      await firestore.addWitnessStatement(caseRef.id, witness);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Saved to case: ${caseRef.title}'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      setState(() => _isSavingToCase = false);
+    }
+  }
+
   @override
   void dispose() {
     _animationController.dispose();
@@ -207,21 +251,70 @@ class _VoiceToTextScreenState extends State<VoiceToTextScreen> with SingleTicker
         ],
       ),
       body: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
-            children: [
-              _buildHero(),
-              const SizedBox(height: 24),
-              _buildRecordingControls(),
-              const SizedBox(height: 24),
-              _buildSummarySection(context),
-              const SizedBox(height: 24),
-              _buildNoteCard(),
-              const SizedBox(height: 24),
-              _buildRecentRecords(),
-            ],
+        child: Column(
+          children: [
+            _buildCaseLinkBar(),
+            Padding(
+              padding: const EdgeInsets.all(24.0),
+              child: Column(
+                children: [
+                  _buildHero(),
+                  const SizedBox(height: 24),
+                  _buildRecordingControls(),
+                  const SizedBox(height: 24),
+                  _buildSummarySection(context),
+                  const SizedBox(height: 24),
+                  _buildNoteCard(),
+                  if (_linkedCase != null && _evidenceController.text.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    _buildSaveToCaseButton(),
+                  ],
+                  const SizedBox(height: 24),
+                  _buildRecentRecords(),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCaseLinkBar() {
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+      child: Row(
+        children: [
+          const Text('Case:', style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold)),
+          const SizedBox(width: 8),
+          CaseSelectorWidget(
+            selectedCase: _linkedCase,
+            onCaseSelected: (c) => setState(() => _linkedCase = c),
+            compact: true,
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSaveToCaseButton() {
+    return SizedBox(
+      width: double.infinity,
+      child: ElevatedButton.icon(
+        onPressed: _isSavingToCase ? null : _saveTranscriptToCase,
+        icon: _isSavingToCase
+            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+            : const Icon(LucideIcons.briefcase, size: 16),
+        label: Text(
+          _isSavingToCase ? 'Saving...' : 'Save to Case as Witness Statement',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: const Color(0xFF1E293B),
+          foregroundColor: Colors.white,
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
       ),
     );

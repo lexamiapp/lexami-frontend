@@ -24,6 +24,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:add_2_calendar/add_2_calendar.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../widgets/evidence_selector.dart';
+import '../widgets/case_selector_widget.dart';
+import '../models/legal_case.dart';
 
 class DocGeneratorScreen extends StatefulWidget {
   const DocGeneratorScreen({super.key});
@@ -43,7 +45,8 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
   bool _isTranslating = false;
   String? _selectedLanguageCode;
   List<Map<String, dynamic>> _selectedVaultEvidence = [];
-  
+  List<PlatformFile> _attachedDocuments = [];
+
   // Voice Input
   late stt.SpeechToText _speech;
   bool _isRecording = false;
@@ -78,6 +81,8 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
     'pa': 'Punjabi (ਪੰਜਾਬੀ)',
     'en': 'English (English)',
   };
+
+  LegalCase? _linkedCase;
 
   // Form Data
   String _docType = 'Petition';
@@ -125,6 +130,39 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
   void initState() {
     super.initState();
     _speech = stt.SpeechToText();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final picked = await CaseSelectorWidget.showPicker(context);
+      if (mounted && picked != null) _prefillFromCase(picked);
+    });
+  }
+
+  void _prefillFromCase(LegalCase c) {
+    setState(() {
+      _linkedCase = c;
+      _caseType = _mapCaseType(c.type);
+      if (c.courtName != null && c.courtName!.isNotEmpty) {
+        _courtNameController.text = c.courtName!;
+      }
+      if (c.district != null && c.district!.isNotEmpty) {
+        _courtDistrictController.text = c.district!;
+      }
+      if (c.latestDescription.isNotEmpty && _caseDetailsController.text.isEmpty) {
+        _caseDetailsController.text = c.latestDescription;
+      }
+    });
+  }
+
+  String _mapCaseType(String type) {
+    const map = {
+      'Divorce': 'Divorce',
+      'Child Custody': 'Child Custody',
+      'Alimony': 'Alimony',
+      'Property Dispute': 'Property Dispute',
+      'Maintenance': 'Maintenance',
+      'Domestic Violence': 'Domestic Violence',
+    };
+    return map[type] ?? 'Divorce';
   }
 
   @override
@@ -274,6 +312,7 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
       ),
       body: Column(
         children: [
+          _buildCaseLinkBanner(),
           _buildProgressBar(),
           Expanded(
             child: SingleChildScrollView(
@@ -281,9 +320,19 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
               child: _isGenerating ? const SkeletonResult() : _buildCurrentStep(),
             ),
           ),
-          if (_currentStep < 5) _buildBottomControls(),
+          if (_currentStep < 6) _buildBottomControls(),
         ],
       ),
+    );
+  }
+
+  Widget _buildCaseLinkBanner() {
+    return CaseBannerBar(
+      selectedCase: _linkedCase,
+      onTap: () async {
+        final picked = await CaseSelectorWidget.showPicker(context);
+        if (mounted && picked != null) _prefillFromCase(picked);
+      },
     );
   }
 
@@ -749,6 +798,111 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
     );
   }
 
+  Widget _buildDocumentsSection() {
+    final Map<String, IconData> _extIcons = {
+      'pdf': LucideIcons.fileText,
+      'doc': LucideIcons.file,
+      'docx': LucideIcons.file,
+      'txt': LucideIcons.fileType,
+      'png': LucideIcons.image,
+      'jpg': LucideIcons.image,
+      'jpeg': LucideIcons.image,
+    };
+
+    String _fmtSize(int? bytes) {
+      if (bytes == null) return '';
+      if (bytes < 1024) return '${bytes}B';
+      if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)}KB';
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB';
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.teal.shade50,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(LucideIcons.paperclip, size: 16, color: Colors.teal.shade700),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'ATTACH DOCUMENTS',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, color: Colors.teal.shade800, letterSpacing: 0.5),
+                  ),
+                  Text(
+                    _attachedDocuments.isEmpty
+                        ? 'PDF, DOC, images from your device'
+                        : '${_attachedDocuments.length} file${_attachedDocuments.length == 1 ? '' : 's'} attached',
+                    style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                  ),
+                ],
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _pickDocuments,
+              icon: const Icon(LucideIcons.plus, size: 14),
+              label: const Text('ADD', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900)),
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.teal.shade700,
+                backgroundColor: Colors.teal.shade50,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              ),
+            ),
+          ],
+        ),
+        if (_attachedDocuments.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          ...List.generate(_attachedDocuments.length, (i) {
+            final file = _attachedDocuments[i];
+            final ext = (file.extension ?? '').toLowerCase();
+            final icon = _extIcons[ext] ?? LucideIcons.file;
+            return Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.teal.shade50,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.teal.shade100),
+              ),
+              child: Row(
+                children: [
+                  Icon(icon, size: 18, color: Colors.teal.shade600),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(file.name, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
+                        if (file.size > 0)
+                          Text(_fmtSize(file.size), style: TextStyle(fontSize: 10, color: Colors.grey.shade500)),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: Icon(LucideIcons.x, size: 14, color: Colors.grey.shade500),
+                    onPressed: () => setState(() => _attachedDocuments.removeAt(i)),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ],
+    );
+  }
+
   // Step 5: Statement of Facts
   Widget _buildStep5() {
     return Column(
@@ -779,6 +933,8 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
              });
            },
          ),
+         const SizedBox(height: 24),
+         _buildDocumentsSection(),
          const SizedBox(height: 32),
          ElevatedButton.icon(
             onPressed: _isGenerating ? null : _generateAIDraft,
@@ -848,13 +1004,17 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
 
       // Queue the request for background processing (Scalability!)
       // Note: For now we pass evidence summaries in prompt as file processing in background queue is complex
-      final evidenceSummary = _selectedVaultEvidence.isNotEmpty 
-          ? "\n\nAttached Evidence Context from Vault: ${_selectedVaultEvidence.map((e) => "${e['name']} (${e['category']})").join(', ')}"
+      final evidenceSummary = _selectedVaultEvidence.isNotEmpty
+          ? "\n\nAttached Evidence from Vault: ${_selectedVaultEvidence.map((e) => "${e['name']} (${e['category']})").join(', ')}"
+          : "";
+
+      final docSummary = _attachedDocuments.isNotEmpty
+          ? "\n\nSupporting Documents Attached by Petitioner: ${_attachedDocuments.map((f) => f.name).join(', ')}"
           : "";
 
       final requestId = await firestore.queueAiRequest(
         userId: auth.currentUserId ?? 'anonymous',
-        prompt: "$instructions\n\n$prompt$evidenceSummary",
+        prompt: "$instructions\n\n$prompt$evidenceSummary$docSummary",
         type: 'draft',
       );
 
@@ -1677,6 +1837,22 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
       Add2Calendar.addEvent2Cal(event);
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Opening Calendar to save filing reminder...')));
     }
+  }
+
+  Future<void> _pickDocuments() async {
+    final result = await FilePicker.platform.pickFiles(
+      allowMultiple: true,
+      type: FileType.custom,
+      allowedExtensions: ['pdf', 'doc', 'docx', 'txt', 'png', 'jpg', 'jpeg'],
+    );
+    if (result == null || result.files.isEmpty) return;
+    setState(() {
+      for (final file in result.files) {
+        if (!_attachedDocuments.any((f) => f.name == file.name)) {
+          _attachedDocuments.add(file);
+        }
+      }
+    });
   }
 
   Future<void> _scanDocument() async {

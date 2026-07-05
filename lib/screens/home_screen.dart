@@ -6,9 +6,13 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:provider/provider.dart';
 import '../widgets/app_drawer.dart';
 import '../utils/app_localizations.dart';
+import '../utils/professional_state.dart';
+import '../widgets/premium_upgrade_sheet.dart';
 import '../services/auth_service.dart';
+import '../services/firestore_service.dart';
 import '../services/quota_service.dart';
 import '../services/config_service.dart';
+import '../models/user_profile.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -86,10 +90,7 @@ class HomeScreen extends StatelessWidget {
             child: InkWell(
               onTap: () => context.go('/profile'),
               borderRadius: BorderRadius.circular(50),
-              child: CircleAvatar(
-                backgroundColor: Colors.blue.shade50,
-                child: Text('P', style: TextStyle(color: Colors.blue.shade700, fontWeight: FontWeight.bold)),
-              ),
+              child: _buildAvatarIcon(context),
             ),
           )
         ],
@@ -99,6 +100,7 @@ class HomeScreen extends StatelessWidget {
           padding: const EdgeInsets.all(16.0),
           child: Column(
             children: [
+              _buildProfessionalBanner(context),
               _buildHeroSection(context),
               const SizedBox(height: 16),
               _buildQuotaBanner(context),
@@ -115,6 +117,134 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
+
+  Widget _buildAvatarIcon(BuildContext context) {
+    final auth = Provider.of<AuthService>(context, listen: false);
+    final uid = auth.currentUserId;
+    if (uid == null) {
+      return CircleAvatar(
+        backgroundColor: Colors.blue.shade50,
+        child: Text('?', style: TextStyle(color: Colors.blue.shade700, fontWeight: FontWeight.bold)),
+      );
+    }
+    final firestore = Provider.of<FirestoreService>(context, listen: false);
+    return StreamBuilder<UserProfile?>(
+      stream: firestore.streamUserProfile(uid),
+      builder: (context, snap) {
+        final profile = snap.data;
+        final initial = (profile?.fullName.isNotEmpty == true)
+            ? profile!.fullName[0].toUpperCase()
+            : '?';
+        if (profile?.photoUrl != null) {
+          return CircleAvatar(
+            backgroundImage: NetworkImage(profile!.photoUrl!),
+            radius: 18,
+          );
+        }
+        return CircleAvatar(
+          backgroundColor: Colors.blue.shade50,
+          child: Text(initial, style: TextStyle(color: Colors.blue.shade700, fontWeight: FontWeight.bold)),
+        );
+      },
+    );
+  }
+
+  Widget _buildProfessionalBanner(BuildContext context) {
+    final auth = Provider.of<AuthService>(context, listen: false);
+    final uid = auth.currentUserId;
+    if (uid == null) return const SizedBox.shrink();
+    final firestore = Provider.of<FirestoreService>(context, listen: false);
+
+    return StreamBuilder<UserProfile?>(
+      stream: firestore.streamUserProfile(uid),
+      builder: (context, snap) {
+        if (!snap.hasData || snap.data == null) return const SizedBox.shrink();
+        final profile = snap.data!;
+        if (!profile.isProfessional) return const SizedBox.shrink();
+
+        final state = profile.professionalState;
+
+        Widget banner;
+        if (state == ProfessionalState.unsubmitted) {
+          banner = _bannerTile(
+            icon: LucideIcons.fileWarning,
+            color: Colors.amber.shade700,
+            bg: Colors.amber.shade50,
+            border: Colors.amber.shade200,
+            title: 'Credential Form Incomplete',
+            subtitle: 'Submit your ${profile.roleDisplayName} credential documents to activate your profile.',
+            action: 'Complete Now',
+            onAction: () => context.go(profile.credentialRoute),
+          );
+        } else if (state == ProfessionalState.pending) {
+          banner = _bannerTile(
+            icon: LucideIcons.hourglass,
+            color: Colors.blue.shade700,
+            bg: Colors.blue.shade50,
+            border: Colors.blue.shade100,
+            title: 'Application Under Review',
+            subtitle: 'Your credentials are being verified. Features will fully unlock once approved (2–3 business days).',
+          );
+        } else {
+          return const SizedBox.shrink();
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: banner,
+        );
+      },
+    );
+  }
+
+  Widget _bannerTile({
+    required IconData icon,
+    required Color color,
+    required Color bg,
+    required Color border,
+    required String title,
+    required String subtitle,
+    String? action,
+    VoidCallback? onAction,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: color, size: 20),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13, color: color)),
+                const SizedBox(height: 3),
+                Text(subtitle, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: color.withOpacity(0.75))),
+              ],
+            ),
+          ),
+          if (action != null && onAction != null) ...[
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(
+                foregroundColor: color,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(action, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   Widget _buildQuotaBanner(BuildContext context) {
     final auth = Provider.of<AuthService>(context, listen: false);
@@ -165,7 +295,7 @@ class HomeScreen extends StatelessWidget {
               if (isExceeded) ...[
                 const SizedBox(width: 8),
                 TextButton(
-                  onPressed: () => context.push('/wallet'),
+                  onPressed: () => PremiumUpgradeSheet.show(context, trigger: PremiumTrigger.aiAnalysis),
                   style: TextButton.styleFrom(
                     foregroundColor: color,
                     padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -378,69 +508,103 @@ class HomeScreen extends StatelessWidget {
   }
 
   Widget _buildLegalToolkit(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text('LEGAL TOOLKIT', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900, letterSpacing: 1.2)),
-        const SizedBox(height: 12),
-        GridView.count(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisCount: 2,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          childAspectRatio: 1.5,
+    final auth = Provider.of<AuthService>(context, listen: false);
+    final uid = auth.currentUserId;
+    final firestore = Provider.of<FirestoreService>(context, listen: false);
+
+    return StreamBuilder<UserProfile?>(
+      stream: uid != null ? firestore.streamUserProfile(uid) : const Stream.empty(),
+      builder: (context, snap) {
+        final profile = snap.data;
+        final isLockedState = profile != null && profile.isProfessional &&
+            (profile.professionalState == ProfessionalState.unsubmitted ||
+             profile.professionalState == ProfessionalState.pending);
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _toolCard(context, AppLocalizations.of(context)?.translate('co_parenting') ?? 'Co-Parenting', AppLocalizations.of(context)?.translate('custody_plans') ?? 'Custody & Plans', LucideIcons.baby, Colors.teal, '/home/custody'),
-            _toolCard(context, AppLocalizations.of(context)?.translate('alimony_calc') ?? 'Alimony Calc', 'Court estimates', LucideIcons.calculator, Colors.orange, '/home/calculator'),
-            _toolCard(context, AppLocalizations.of(context)?.translate('my_cases') ?? 'My Cases', 'Payment records', LucideIcons.briefcase, Colors.green, '/my-cases'),
-            _toolCard(context, AppLocalizations.of(context)?.translate('voice_draft') ?? 'Voice Draft', 'Speak to draft', LucideIcons.mic, Colors.purple, '/home/transcriber'),
-            _toolCard(context, AppLocalizations.of(context)?.translate('drafting_vault') ?? 'Drafting Vault', 'Draft petitions', LucideIcons.fileText, Colors.blue, '/home/generator'),
-            _toolCard(context, AppLocalizations.of(context)?.translate('evidence_vault') ?? 'Evidence Vault', 'Store proof', LucideIcons.folderLock, Colors.indigo, '/home/vault'),
-            _toolCard(context, 'Family Solution', 'Dispute guide', LucideIcons.heartHandshake, Colors.pink, '/home/family-solution'),
-            _toolCard(context, AppLocalizations.of(context)?.translate('advisors') ?? 'Advisors', 'Verified experts', LucideIcons.search, Colors.amber, '/advisors'),
+            const Text('LEGAL TOOLKIT', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900, letterSpacing: 1.2)),
+            const SizedBox(height: 12),
+            GridView.count(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              crossAxisCount: 2,
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              childAspectRatio: 1.5,
+              children: [
+                _toolCard(context, AppLocalizations.of(context)?.translate('co_parenting') ?? 'Co-Parenting', AppLocalizations.of(context)?.translate('custody_plans') ?? 'Custody & Plans', LucideIcons.baby, Colors.teal, '/home/custody'),
+                _toolCard(context, AppLocalizations.of(context)?.translate('alimony_calc') ?? 'Alimony Calc', 'Court estimates', LucideIcons.calculator, Colors.orange, '/home/calculator'),
+                _toolCard(context, AppLocalizations.of(context)?.translate('my_cases') ?? 'My Cases', 'Case management', LucideIcons.briefcase, Colors.green, '/my-cases'),
+                _toolCard(context, AppLocalizations.of(context)?.translate('voice_draft') ?? 'Voice Draft', 'Speak to draft', LucideIcons.mic, Colors.purple, '/home/transcriber'),
+                _toolCard(context, AppLocalizations.of(context)?.translate('drafting_vault') ?? 'Drafting Vault', 'Draft petitions', LucideIcons.fileText, Colors.blue, '/home/generator'),
+                _toolCard(context, AppLocalizations.of(context)?.translate('evidence_vault') ?? 'Evidence Vault', 'Store proof', LucideIcons.folderLock, Colors.indigo, '/home/vault'),
+                _toolCard(context, 'Family Solution', 'Dispute guide', LucideIcons.heartHandshake, Colors.pink, '/home/family-solution'),
+                _toolCard(context, AppLocalizations.of(context)?.translate('advisors') ?? 'Advisors', 'Verified experts', LucideIcons.search, Colors.amber, '/advisors',
+                  locked: isLockedState),
+              ],
+            ),
           ],
-        ),
-      ],
+        );
+      },
     );
   }
 
-  Widget _toolCard(BuildContext context, String title, String subtitle, IconData icon, Color color, String route) {
-    // Determine background color based on the primary color (lighter shade)
+  Widget _toolCard(BuildContext context, String title, String subtitle, IconData icon, Color color, String route, {bool locked = false}) {
     Color bg = color.withOpacity(0.05);
     Color border = color.withOpacity(0.1);
 
     return InkWell(
       onTap: () {
+        if (locked) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('This feature is locked until your credentials are approved.'),
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: Color(0xFF1E293B),
+            ),
+          );
+          return;
+        }
         if (route == 'support') {
           _showSupportModal(context);
         } else if (route == '/home/ai-match') {
           context.go('/home/ai-match');
         } else {
-          // If route exists in bottom nav, goBranch, otherwise go
           context.go(route);
         }
       },
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: border),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
-              child: Icon(icon, size: 20, color: color),
-            ),
-            const Spacer(),
-            Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-            Text(subtitle, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey.shade600)),
-          ],
+      child: Opacity(
+        opacity: locked ? 0.5 : 1.0,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
+                    child: Icon(icon, size: 20, color: color),
+                  ),
+                  if (locked) ...[
+                    const Spacer(),
+                    Icon(LucideIcons.lock, size: 14, color: Colors.grey.shade500),
+                  ],
+                ],
+              ),
+              const Spacer(),
+              Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+              Text(subtitle, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey.shade600)),
+            ],
+          ),
         ),
       ),
     );

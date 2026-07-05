@@ -11,6 +11,9 @@ import '../services/google_drive_service.dart';
 import '../widgets/google_drive_picker.dart';
 import '../utils/app_localizations.dart';
 import '../widgets/app_drawer.dart';
+import '../widgets/premium_upgrade_sheet.dart';
+import '../widgets/case_selector_widget.dart';
+import '../models/legal_case.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:io' as io;
 import 'package:googleapis/drive/v3.dart' as drive;
@@ -26,33 +29,63 @@ class _EvidenceVaultScreenState extends State<EvidenceVaultScreen> {
   String _selectedCategory = 'All';
   final List<String> _categories = ['All', 'Photos', 'Documents', 'Recordings', 'Other'];
   bool _isUploading = false;
+  LegalCase? _linkedCase;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final picked = await CaseSelectorWidget.showPicker(context);
+      if (mounted && picked != null) setState(() => _linkedCase = picked);
+    });
+  }
 
   void _uploadFile() async {
+    LegalCase? sheetCase = _linkedCase;
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (context) => Container(
-        padding: const EdgeInsets.all(24),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Upload Evidence', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
-            const SizedBox(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _buildUploadOption(LucideIcons.camera, 'Camera', Colors.orange, () => _pickImage(ImageSource.camera)),
-                _buildUploadOption(LucideIcons.image, 'Gallery', Colors.blue, () => _pickImage(ImageSource.gallery)),
-                _buildUploadOption(LucideIcons.fileText, 'File', Colors.green, _pickFile),
-                _buildUploadOption(LucideIcons.fileDigit, 'GDrive', Colors.red, _pickFromGoogleDrive),
-              ],
-            ),
-            const SizedBox(height: 24),
-          ],
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Container(
+          padding: const EdgeInsets.all(24),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Upload Evidence', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  const Text('Link to case', style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold)),
+                  const SizedBox(width: 10),
+                  CaseSelectorWidget(
+                    selectedCase: sheetCase,
+                    onCaseSelected: (c) {
+                      setSheetState(() => sheetCase = c);
+                      setState(() => _linkedCase = c);
+                    },
+                    compact: true,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  _buildUploadOption(LucideIcons.camera, 'Camera', Colors.orange, () => _pickImageWithCase(ImageSource.camera, sheetCase)),
+                  _buildUploadOption(LucideIcons.image, 'Gallery', Colors.blue, () => _pickImageWithCase(ImageSource.gallery, sheetCase)),
+                  _buildUploadOption(LucideIcons.fileText, 'File', Colors.green, () => _pickFileWithCase(sheetCase)),
+                  _buildUploadOption(LucideIcons.fileDigit, 'GDrive', Colors.red, _pickFromGoogleDrive),
+                ],
+              ),
+              const SizedBox(height: 24),
+            ],
+          ),
         ),
       ),
     );
@@ -78,19 +111,29 @@ class _EvidenceVaultScreenState extends State<EvidenceVaultScreen> {
     );
   }
 
-  void _pickImage(ImageSource source) async {
+  void _pickImage(ImageSource source) async =>
+      _pickImageWithCase(source, _linkedCase);
+
+  void _pickFile() async => _pickFileWithCase(_linkedCase);
+
+  void _pickImageWithCase(ImageSource source, LegalCase? linkedCase) async {
     final picker = ImagePicker();
     final pickedFile = await picker.pickImage(source: source);
     if (pickedFile != null) {
-      _processSelectedFile(pickedFile.name, 'Photos', pickedFile.path, await pickedFile.readAsBytes());
+      _processSelectedFile(pickedFile.name, 'Photos', pickedFile.path,
+          await pickedFile.readAsBytes(), linkedCase);
     }
   }
 
-  void _pickFile() async {
+  void _pickFileWithCase(LegalCase? linkedCase) async {
     FilePickerResult? result = await FilePicker.platform.pickFiles();
     if (result != null) {
       final file = result.files.single;
-      _processSelectedFile(file.name, 'Documents', file.path ?? '', file.bytes ?? (kIsWeb ? null : await io.File(file.path!).readAsBytes()));
+      _processSelectedFile(
+        file.name, 'Documents', file.path ?? '',
+        file.bytes ?? (kIsWeb ? null : await io.File(file.path!).readAsBytes()),
+        linkedCase,
+      );
     }
   }
 
@@ -121,7 +164,7 @@ class _EvidenceVaultScreenState extends State<EvidenceVaultScreen> {
     }
   }
 
-  void _processSelectedFile(String fileName, String category, String path, Uint8List? bytes) async {
+  void _processSelectedFile(String fileName, String category, String path, Uint8List? bytes, [LegalCase? linkedCase]) async {
     if (bytes == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('File processing failed (no data)')));
       return;
@@ -130,17 +173,19 @@ class _EvidenceVaultScreenState extends State<EvidenceVaultScreen> {
     try {
       final auth = Provider.of<AuthService>(context, listen: false);
       final firestore = Provider.of<FirestoreService>(context, listen: false);
-      
+
       final result = await firestore.uploadVaultBytes(auth.currentUserId!, category, fileName, bytes);
       final downloadUrl = result['url'];
       final storagePath = result['path'];
-      
+
       await firestore.saveEvidence(auth.currentUserId!, {
         'name': fileName,
         'category': category,
         'url': downloadUrl,
         'storagePath': storagePath,
         'type': fileName.split('.').last.toUpperCase(),
+        if (linkedCase != null) 'caseId': linkedCase.id,
+        if (linkedCase != null) 'caseTitle': linkedCase.title,
       });
 
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -181,6 +226,8 @@ class _EvidenceVaultScreenState extends State<EvidenceVaultScreen> {
       body: Column(
         children: [
           _buildHeader(),
+          _buildStorageNudge(),
+          _buildCaseFilterStrip(),
           _buildCategoryFilter(),
           Expanded(
             child: StreamBuilder<List<Map<String, dynamic>>>(
@@ -195,7 +242,29 @@ class _EvidenceVaultScreenState extends State<EvidenceVaultScreen> {
                     ),
                   );
                 }
-                final evidence = snapshot.data ?? [];
+                if (_linkedCase == null) {
+                  return Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(LucideIcons.briefcase, size: 64, color: Colors.orange.shade200),
+                        const SizedBox(height: 16),
+                        Text('Select a case to view evidence', style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 12),
+                        TextButton.icon(
+                          onPressed: () async {
+                            final picked = await CaseSelectorWidget.showPicker(context);
+                            if (mounted && picked != null) setState(() => _linkedCase = picked);
+                          },
+                          icon: const Icon(LucideIcons.briefcase, size: 16),
+                          label: const Text('Select Case'),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+                final allEvidence = snapshot.data ?? [];
+                final evidence = allEvidence.where((e) => e['caseId'] == _linkedCase!.id).toList();
                 if (evidence.isEmpty) {
                   return Center(
                     child: Column(
@@ -203,7 +272,7 @@ class _EvidenceVaultScreenState extends State<EvidenceVaultScreen> {
                       children: [
                         Icon(LucideIcons.folderOpen, size: 64, color: Colors.grey.shade300),
                         const SizedBox(height: 16),
-                        Text('No evidence found in this category', style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.bold)),
+                        Text('No evidence for this case yet', style: TextStyle(color: Colors.grey.shade600, fontWeight: FontWeight.bold)),
                       ],
                     ),
                   );
@@ -237,6 +306,34 @@ class _EvidenceVaultScreenState extends State<EvidenceVaultScreen> {
     );
   }
 
+  Widget _buildStorageNudge() {
+    return GestureDetector(
+      onTap: () => PremiumUpgradeSheet.show(context, trigger: PremiumTrigger.evidenceVault),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.indigo.shade50,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.indigo.shade100),
+        ),
+        child: Row(
+          children: [
+            Icon(LucideIcons.hardDrive, size: 15, color: Colors.indigo.shade600),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Free plan: 500 MB storage. Upgrade for 5 GB.',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.indigo.shade700),
+              ),
+            ),
+            Icon(LucideIcons.star, size: 13, color: Colors.indigo.shade500),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildHeader() {
     return Container(
       width: double.infinity,
@@ -259,6 +356,16 @@ class _EvidenceVaultScreenState extends State<EvidenceVaultScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildCaseFilterStrip() {
+    return CaseBannerBar(
+      selectedCase: _linkedCase,
+      onTap: () async {
+        final picked = await CaseSelectorWidget.showPicker(context);
+        if (mounted && picked != null) setState(() => _linkedCase = picked);
+      },
     );
   }
 

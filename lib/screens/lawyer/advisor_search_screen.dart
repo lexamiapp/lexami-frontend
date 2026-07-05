@@ -1,11 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons/lucide_icons.dart';
-import '../../services/advisor_service.dart';
+import 'package:provider/provider.dart';
+import 'package:go_router/go_router.dart';
+import '../../services/firestore_service.dart';
+import '../../services/auth_service.dart';
 import '../../widgets/app_drawer.dart';
 import '../../widgets/shimmer_loader.dart';
 
 class AdvisorSearchScreen extends StatefulWidget {
-  const AdvisorSearchScreen({super.key});
+  /// When false, renders without its own Scaffold/AppBar (for embedding in tab layout).
+  final bool standalone;
+  const AdvisorSearchScreen({super.key, this.standalone = true});
 
   @override
   State<AdvisorSearchScreen> createState() => _AdvisorSearchScreenState();
@@ -13,8 +18,7 @@ class AdvisorSearchScreen extends StatefulWidget {
 
 class _AdvisorSearchScreenState extends State<AdvisorSearchScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  final TextEditingController _searchController = TextEditingController();
-  
+
   String? _selectedState;
   String? _selectedSpecialization;
   double _minRating = 0.0;
@@ -171,62 +175,67 @@ class _AdvisorSearchScreenState extends State<AdvisorSearchScreen> with SingleTi
 
   @override
   Widget build(BuildContext context) {
+    final tabBar = TabBar(
+      controller: _tabController,
+      labelColor: Colors.blue.shade700,
+      unselectedLabelColor: Colors.grey,
+      indicatorColor: Colors.blue.shade700,
+      tabs: _categories.map((c) => Tab(text: c)).toList(),
+    );
+    final body = TabBarView(
+      controller: _tabController,
+      children: _categories.map((cat) => _buildAdvisorList(cat)).toList(),
+    );
+
+    if (!widget.standalone) {
+      return Column(
+        children: [
+          Material(color: Colors.white, child: tabBar),
+          Expanded(child: body),
+        ],
+      );
+    }
+
     return Scaffold(
       drawer: const AppDrawer(),
       backgroundColor: Colors.grey.shade50,
       appBar: AppBar(
         title: const Text('Advisor Marketplace', style: TextStyle(fontWeight: FontWeight.bold)),
-        bottom: TabBar(
-          controller: _tabController,
-          labelColor: Colors.blue.shade700,
-          unselectedLabelColor: Colors.grey,
-          indicatorColor: Colors.blue.shade700,
-          tabs: _categories.map((c) => Tab(text: c)).toList(),
-        ),
+        bottom: tabBar,
         actions: [
           IconButton(
-            icon: const Icon(LucideIcons.rotateCw), 
+            icon: const Icon(LucideIcons.rotateCw),
             onPressed: () => setState(() {}),
             tooltip: 'Refresh Advisors',
           ),
           IconButton(
-            icon: const Icon(LucideIcons.slidersHorizontal), 
+            icon: const Icon(LucideIcons.slidersHorizontal),
             onPressed: _showFilters,
             tooltip: 'Refine Search',
           ),
         ],
       ),
-      body: TabBarView(
-        controller: _tabController,
-        children: _categories.map((cat) => _buildAdvisorList(cat)).toList(),
-      ),
+      body: body,
     );
   }
 
   Widget _buildAdvisorList(String uiCategory) {
+    final firestore = Provider.of<FirestoreService>(context, listen: false);
     return FutureBuilder<List<Map<String, dynamic>>>(
-      future: AdvisorService.getAllAdvisors(),
+      future: firestore.getAllAdvisorApplications(),
       builder: (context, snapshot) {
-        print('📊 Advisor List Build - ConnectionState: ${snapshot.connectionState}, HasData: ${snapshot.hasData}, Data Length: ${snapshot.data?.length ?? 0}');
-        
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const SkeletonAdvisorList();
         }
 
         if (snapshot.hasError) {
-          print('❌ Error in advisor list: ${snapshot.error}');
           return Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(LucideIcons.alertCircle, size: 64, color: Colors.red.shade300),
                 const SizedBox(height: 16),
-                Text('Error loading advisors', style: const TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 14)),
-                const SizedBox(height: 8),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  child: Text('${snapshot.error}', style: const TextStyle(color: Colors.grey, fontSize: 12), textAlign: TextAlign.center),
-                ),
+                const Text('Error loading advisors', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 14)),
                 const SizedBox(height: 24),
                 ElevatedButton.icon(
                   onPressed: () => setState(() {}),
@@ -239,15 +248,16 @@ class _AdvisorSearchScreenState extends State<AdvisorSearchScreen> with SingleTi
         }
 
         final allAdvisors = snapshot.data ?? [];
-        print('📋 Total advisors from backend: ${allAdvisors.length}');
-        if (allAdvisors.isNotEmpty) {
-          print('👤 First advisor: ${allAdvisors.first['fullName'] ?? 'N/A'} - Status: ${allAdvisors.first['verificationStatus'] ?? 'N/A'}');
-        }
         
         // Filter advisors based on category and filters
         final filteredAdvisors = allAdvisors.where((advisor) {
+          // Split tabs by userRole: Advocates = lawyer, Counselors = counsellor
+          final role = (advisor['userRole'] as String?)?.toLowerCase() ?? '';
+          if (uiCategory == 'Advocates' && role != 'lawyer') return false;
+          if (uiCategory == 'Counselors' && role != 'counsellor' && role != 'retired_judge') return false;
+
           // Filter by state if selected
-          if (_selectedState != null && 
+          if (_selectedState != null &&
               (advisor['stateBarCouncil'] as String?)?.toLowerCase() != _selectedState?.toLowerCase()) {
             return false;
           }
@@ -271,7 +281,6 @@ class _AdvisorSearchScreenState extends State<AdvisorSearchScreen> with SingleTi
           return true;
         }).toList();
         
-        print('🔍 $uiCategory after filtering: ${filteredAdvisors.length} (State filter: $_selectedState, Spec filter: $_selectedSpecialization)');
 
         if (filteredAdvisors.isEmpty) {
           return Center(
@@ -449,34 +458,148 @@ class _AdvisorSearchScreenState extends State<AdvisorSearchScreen> with SingleTi
             ],
           ),
           const SizedBox(height: 16),
-          Row(
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: () => _showChatInquiry(context, advisor),
+              icon: const Icon(LucideIcons.userPlus, size: 16),
+              label: const Text('SEND REQUEST',
+                  style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.5)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.blueGrey.shade900,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showChatInquiry(BuildContext context, Map<String, dynamic> advisor) {
+    final advisorId = advisor['id'] as String? ?? '';
+    final advisorName = advisor['fullName'] as String? ?? 'this advisor';
+    final messageController = TextEditingController();
+    bool sending = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheet) => Padding(
+          padding: EdgeInsets.only(
+            left: 24, right: 24, top: 24,
+            bottom: MediaQuery.of(sheetCtx).viewInsets.bottom + 24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () {},
-                  icon: const Icon(LucideIcons.messageSquare, size: 16),
-                  label: const Text('CHAT'),
-                  style: OutlinedButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 22,
+                    backgroundColor: Colors.blue.shade50,
+                    backgroundImage: (advisor['photographUrl'] as String?)?.isNotEmpty == true
+                        ? NetworkImage(advisor['photographUrl'] as String)
+                        : null,
+                    child: (advisor['photographUrl'] as String?)?.isEmpty != false
+                        ? Text(advisorName[0], style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade700))
+                        : null,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Message $advisorName', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+                        Text(advisor['areaOfPractice'] as String? ?? '', style: TextStyle(color: Colors.blue.shade600, fontSize: 12, fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              TextField(
+                controller: messageController,
+                maxLines: 4,
+                maxLength: 300,
+                decoration: InputDecoration(
+                  hintText: 'Briefly describe your legal issue…',
+                  filled: true,
+                  fillColor: Colors.grey.shade50,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: Colors.grey.shade200)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: Colors.grey.shade200)),
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () {
-                    // Start call logic
-                  },
-                  icon: const Icon(LucideIcons.phone, size: 16),
-                  label: const Text('CALL'),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: sending
+                      ? null
+                      : () async {
+                          final msg = messageController.text.trim();
+                          if (msg.isEmpty) return;
+                          if (advisorId.isEmpty) return;
+
+                          setSheet(() => sending = true);
+
+                          final auth = Provider.of<AuthService>(context, listen: false);
+                          final firestore = Provider.of<FirestoreService>(context, listen: false);
+                          final uid = auth.currentUserId ?? '';
+                          final messenger = ScaffoldMessenger.of(context);
+                          final sheetNav = Navigator.of(sheetCtx);
+
+                          try {
+                            final alreadySent = await firestore.hasAlreadySentRequest(uid, advisorId);
+                            if (alreadySent) {
+                              sheetNav.pop();
+                              messenger.showSnackBar(
+                                const SnackBar(content: Text('You already have a pending or active connection with this advisor.')),
+                              );
+                              return;
+                            }
+
+                            final profile = await firestore.getUserProfile(uid);
+                            await firestore.sendConnectionRequest(
+                              fromUid: uid,
+                              toUid: advisorId,
+                              fromName: profile?.fullName ?? 'A litigant',
+                              fromRole: 'litigant',
+                              message: msg,
+                            );
+
+                            sheetNav.pop();
+                            messenger.showSnackBar(
+                              SnackBar(content: Text('Message sent to $advisorName. They will respond shortly.')),
+                            );
+                          } catch (e) {
+                            setSheet(() => sending = false);
+                            messenger.showSnackBar(
+                              SnackBar(content: Text('Failed to send: $e')),
+                            );
+                          }
+                        },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.blueGrey.shade900,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.all(18),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
+                  child: sending
+                      ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Text('SEND MESSAGE', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1)),
                 ),
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }

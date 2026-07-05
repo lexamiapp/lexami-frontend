@@ -50,11 +50,11 @@ class DefaultFirebaseOptions {
   );
 
   static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyAVIU1825pcfO1xpfJq2QNKNptyJkNPE9g',
-    appId: '1:281211190180:android:5dc4911ee90bd907cb9f31',
-    messagingSenderId: '281211190180',
-    projectId: 'legal-sathi-2025-d4124',
-    storageBucket: 'legal-sathi-2025-d4124.firebasestorage.app',
+    apiKey: 'AIzaSyD1CpA4NPOifRFENZ7rhtWYuVdsW7g9jA4',
+    appId: '1:301563122094:android:bf922f848131992065b83f',
+    messagingSenderId: '301563122094',
+    projectId: 'lexani-5df0d',
+    storageBucket: 'lexani-5df0d.firebasestorage.app',
   );
 
   static const FirebaseOptions web = FirebaseOptions(

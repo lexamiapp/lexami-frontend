@@ -520,54 +520,72 @@ class _CommunityScreenState extends State<CommunityScreen> with SingleTickerProv
                 setDialogState(() => isCheckingHandle = true);
                 final firestore = Provider.of<FirestoreService>(context, listen: false);
                 final desiredHandle = channelHandleController.text.trim().toLowerCase();
-                
-                final exists = await firestore.checkChannelHandle(desiredHandle);
-                
-                if (exists) {
-                  final randomSuffix = DateTime.now().millisecond.toString();
-                  setDialogState(() {
-                    isCheckingHandle = false;
-                    handleErrorText = 'Handle taken. Try: $desiredHandle$randomSuffix';
-                  });
-                  return;
-                }
 
-                setDialogState(() {
-                   isCheckingHandle = false;
-                   isUploading = true;
-                });
+                try {
+                  final exists = await firestore.checkChannelHandle(desiredHandle);
 
-                final auth = Provider.of<AuthService>(context, listen: false);
-                
-                if (auth.currentUserId != null) {
-                  final links = channelLinkController.text.isNotEmpty ? [channelLinkController.text] : <String>[];
-                  
-                  final channelId = DateTime.now().millisecondsSinceEpoch.toString();
-                  String? imageUrl;
-
-                  if (selectedImage != null || selectedImageBytes != null) {
-                    imageUrl = await firestore.uploadChannelProfilePicture(
-                      channelId, 
-                      selectedImage ?? io.File(''),
-                      bytes: selectedImageBytes
-                    );
+                  if (exists) {
+                    final randomSuffix = DateTime.now().millisecond.toString();
+                    setDialogState(() {
+                      isCheckingHandle = false;
+                      handleErrorText = 'Handle taken. Try: $desiredHandle$randomSuffix';
+                    });
+                    return;
                   }
 
-                  await firestore.createChannel(Channel(
-                    id: channelId,
-                    ownerId: auth.currentUserId!,
-                    name: _channelNameController.text,
-                    handle: desiredHandle,
-                    description: _channelDescController.text,
-                    profileImageUrl: imageUrl,
-                    externalLinks: links,
-                    createdAt: DateTime.now(),
-                    isHidden: isHidden,
-                  ));
+                  setDialogState(() {
+                    isCheckingHandle = false;
+                    isUploading = true;
+                  });
+
+                  final auth = Provider.of<AuthService>(context, listen: false);
+
+                  if (auth.currentUserId != null) {
+                    final links = channelLinkController.text.isNotEmpty ? [channelLinkController.text] : <String>[];
+
+                    final channelId = DateTime.now().millisecondsSinceEpoch.toString();
+                    String? imageUrl;
+
+                    if (selectedImageBytes != null) {
+                      imageUrl = await firestore.uploadChannelProfilePicture(
+                        channelId,
+                        io.File(''),
+                        bytes: selectedImageBytes,
+                      );
+                    } else if (selectedImage != null) {
+                      imageUrl = await firestore.uploadChannelProfilePicture(
+                        channelId,
+                        selectedImage!,
+                      );
+                    }
+
+                    await firestore.createChannel(Channel(
+                      id: channelId,
+                      ownerId: auth.currentUserId!,
+                      name: _channelNameController.text.trim(),
+                      handle: desiredHandle,
+                      description: _channelDescController.text.trim(),
+                      profileImageUrl: imageUrl,
+                      externalLinks: links,
+                      createdAt: DateTime.now(),
+                      isHidden: isHidden,
+                    ));
+                  }
+
+                  if (context.mounted) Navigator.pop(context);
+                  _channelNameController.clear();
+                  _channelDescController.clear();
+                } catch (e) {
+                  setDialogState(() {
+                    isCheckingHandle = false;
+                    isUploading = false;
+                  });
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Failed to create space: $e'), backgroundColor: Colors.red),
+                    );
+                  }
                 }
-                Navigator.pop(context);
-                _channelNameController.clear();
-                _channelDescController.clear();
               },
               child: isUploading 
                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
@@ -1257,178 +1275,521 @@ class _CommunityScreenState extends State<CommunityScreen> with SingleTickerProv
   Widget _buildBlogTab() {
     final firestore = Provider.of<FirestoreService>(context);
     final auth = Provider.of<AuthService>(context);
+    final bool isAdvisor = _currentUserProfile?.isAdvisor == true;
+    final String userEmail = _currentUserProfile?.email.trim().toLowerCase() ?? '';
+    final bool isAdmin = AppConstants.adminEmails.any((e) => e.trim().toLowerCase() == userEmail) || (_currentUserProfile?.isAdmin == true);
+    final bool canWrite = isAdvisor || isAdmin;
 
-    return Column(
-      children: [
-        _buildBlogHeader(auth, firestore),
-        Expanded(
-          child: StreamBuilder<List<BlogPost>>(
-            stream: firestore.streamApprovedBlogs(),
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
-              final blogs = snapshot.data ?? [];
+    return CustomScrollView(
+      slivers: [
+        // Write button banner (advisors + admins)
+        if (!_isLoadingProfile && canWrite)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [Colors.indigo.shade700, Colors.blue.shade500],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(LucideIcons.edit3, color: Colors.white, size: 28),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Share Your Legal Expertise', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 14)),
+                          Text(
+                            _currentUserProfile?.isVerifiedAdvisor == true
+                                ? 'Your articles are reviewed and published after admin approval.'
+                                : 'Submit articles for review. Published after admin verification.',
+                            style: TextStyle(color: Colors.white.withOpacity(0.85), fontSize: 11, height: 1.4),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    ElevatedButton(
+                      onPressed: _showCreateBlogDialog,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.indigo.shade700,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        textStyle: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                      ),
+                      child: const Text('WRITE'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
 
-              if (blogs.isEmpty) {
-                return Center(
+        // My Articles section (pending + approved by this advisor)
+        if (!_isLoadingProfile && canWrite && auth.currentUserId != null)
+          SliverToBoxAdapter(
+            child: StreamBuilder<List<BlogPost>>(
+              stream: firestore.streamMyBlogs(auth.currentUserId!),
+              builder: (context, snap) {
+                final mine = snap.data ?? [];
+                if (mine.isEmpty) return const SizedBox(height: 8);
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
                   child: Column(
-                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('No verified blogs available yet.', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 24),
-                      _buildSampleBlogCard(),
+                      Row(
+                        children: [
+                          const Icon(LucideIcons.layoutList, size: 14),
+                          const SizedBox(width: 8),
+                          const Text('MY ARTICLES', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, letterSpacing: 0.8)),
+                          const Spacer(),
+                          Text('${mine.length} submitted', style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      ...mine.map((b) => _buildMyBlogCard(b)),
+                      const Divider(height: 32),
                     ],
                   ),
                 );
-              }
-
-              return ListView.builder(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                itemCount: blogs.length,
-                itemBuilder: (context, index) {
-                  final blog = blogs[index];
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      // Additional blog content layout continues
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(20),
-                          child: Container(color: Colors.grey.shade100, height: 160, width: double.infinity, child: const Icon(LucideIcons.image, color: Colors.grey)),
-                        ),
-                        const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            const Icon(LucideIcons.shieldCheck, size: 14, color: Colors.blue),
-                            const SizedBox(width: 4),
-                            Text(blog.authorName.toUpperCase(), style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Colors.blue)),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(blog.title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
-                        const SizedBox(height: 8),
-                        Text(blog.content, style: TextStyle(color: Colors.grey.shade600, height: 1.5, fontSize: 14), maxLines: 3, overflow: TextOverflow.ellipsis),
-                      ],
-                    ),
-                  );
-                },
-              );
-            },
+              },
+            ),
           ),
+
+        // Published blogs header
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 20, 0, 12),
+            child: Row(
+              children: [
+                const Icon(LucideIcons.shieldCheck, size: 14, color: Colors.blue),
+                const SizedBox(width: 8),
+                const Text('VERIFIED EXPERT ARTICLES', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, letterSpacing: 0.8, color: Colors.blue)),
+              ],
+            ),
+          ),
+        ),
+
+        // Published blogs list
+        StreamBuilder<List<BlogPost>>(
+          stream: firestore.streamApprovedBlogs(),
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const SliverToBoxAdapter(child: Center(child: Padding(padding: EdgeInsets.all(48), child: CircularProgressIndicator())));
+            }
+            final blogs = snapshot.data ?? [];
+            if (blogs.isEmpty) {
+              return SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    children: [
+                      Icon(LucideIcons.newspaper, size: 56, color: Colors.grey.shade200),
+                      const SizedBox(height: 16),
+                      Text('No expert articles yet.', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey.shade500)),
+                      const SizedBox(height: 4),
+                      Text(
+                        canWrite ? 'Be the first to share your expertise!' : 'Check back soon.',
+                        style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            return SliverPadding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => _buildBlogCard(blogs[index]),
+                  childCount: blogs.length,
+                ),
+              ),
+            );
+          },
         ),
       ],
     );
   }
 
-  Widget _buildBlogHeader(AuthService auth, FirestoreService firestore) {
-    if (_isLoadingProfile) return const SizedBox(height: 24);
-    if (_currentUserProfile == null) return const SizedBox.shrink();
+  Widget _buildMyBlogCard(BlogPost blog) {
+    final isPending = !blog.isApproved && (blog.rejectionReason == null);
+    final isRejected = !blog.isApproved && (blog.rejectionReason != null);
 
-    // EXTREMELY STRICT CHECK
-    final String userEmail = _currentUserProfile?.email.trim().toLowerCase() ?? '';
-    final bool isAdminEmail = AppConstants.adminEmails.any((e) => e.trim().toLowerCase() == userEmail);
-    final bool isAdminFlag = _currentUserProfile?.isAdmin == true;
-    final bool isVerifiedExpert = _currentUserProfile?.isVerifiedAdvisor == true;
+    Color statusColor = isPending ? Colors.orange : (isRejected ? Colors.red : Colors.green);
+    IconData statusIcon = isPending ? LucideIcons.clock : (isRejected ? LucideIcons.xCircle : LucideIcons.checkCircle2);
+    String statusLabel = isPending ? 'Pending Review' : (isRejected ? 'Needs Revision' : 'Published');
 
-    // Only allow for genuine admins or verified advisors
-    if (isAdminEmail || isAdminFlag || isVerifiedExpert) {
-      return Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: _showCreateBlogDialog,
-            icon: const Icon(LucideIcons.plus, size: 16),
-            label: const Text('WRITE AN ARTICLE', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 11)),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 20),
-              side: BorderSide(color: Colors.blue.shade100),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            ),
-          ),
-        ),
-      );
-    }
-    
-    // Default: Return nothing for general viewers
-    return const SizedBox.shrink();
-  }
-
-
-
-
-
-  void _showCreateBlogDialog() {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-        child: Container(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: statusColor.withOpacity(0.04),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: statusColor.withOpacity(0.18)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              const Text('Create Blog Post', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900)),
-              const SizedBox(height: 24),
-              TextField(controller: _blogTitleController, decoration: const InputDecoration(labelText: 'Title')),
-              const SizedBox(height: 16),
-              TextField(controller: _blogContentController, maxLines: 5, decoration: const InputDecoration(labelText: 'Content')),
-              const SizedBox(height: 32),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () async {
-                    final auth = Provider.of<AuthService>(context, listen: false);
-                    final firestore = Provider.of<FirestoreService>(context, listen: false);
-                    final profile = await firestore.getUserProfile(auth.currentUserId ?? '');
-                    
-                    if (auth.currentUserId != null) {
-                      // Check if user has a Space (Channel) to use as identity
-                      final myChannel = await firestore.getChannelByOwner(auth.currentUserId!);
-                      
-                      await firestore.addBlogPost(BlogPost(
-                        id: '',
-                        authorId: auth.currentUserId!,
-                        authorName: myChannel != null ? myChannel.name : (profile?.fullName ?? 'Verified Expert'),
-                        title: _blogTitleController.text,
-                        content: _blogContentController.text,
-                        createdAt: DateTime.now(),
-                      ));
-                    }
-                    Navigator.pop(context);
-                    _blogTitleController.clear();
-                    _blogContentController.clear();
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Blog submitted for admin approval!')));
-                  },
-                  child: const Text('SUBMIT FOR APPROVAL'),
+              Expanded(
+                child: Text(blog.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13), maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: statusColor.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(statusIcon, size: 10, color: statusColor),
+                    const SizedBox(width: 4),
+                    Text(statusLabel, style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: statusColor)),
+                  ],
                 ),
               ),
             ],
+          ),
+          if (isRejected && blog.rejectionReason != null) ...[
+            const SizedBox(height: 6),
+            Text('Admin note: ${blog.rejectionReason}', style: TextStyle(fontSize: 11, color: Colors.red.shade700, fontStyle: FontStyle.italic)),
+          ],
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(4)),
+                child: Text(blog.category, style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.grey.shade600)),
+              ),
+              const SizedBox(width: 8),
+              Text('${blog.estimatedReadMins} min read', style: TextStyle(fontSize: 10, color: Colors.grey.shade400)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBlogCard(BlogPost blog) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.grey.shade100),
+        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 10, offset: const Offset(0, 4))],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (blog.coverImageUrl != null)
+            ClipRRect(
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+              child: Image.network(blog.coverImageUrl!, height: 160, width: double.infinity, fit: BoxFit.cover),
+            )
+          else
+            ClipRRect(
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+              child: Container(
+                height: 80,
+                color: Colors.indigo.shade50,
+                child: Center(child: Icon(LucideIcons.newspaper, size: 32, color: Colors.indigo.shade200)),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(color: Colors.blue.shade50, borderRadius: BorderRadius.circular(6)),
+                      child: Text(blog.category, style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: Colors.blue.shade700)),
+                    ),
+                    const Spacer(),
+                    Text('${blog.estimatedReadMins} min read', style: TextStyle(fontSize: 10, color: Colors.grey.shade400)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(blog.title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900, height: 1.3)),
+                const SizedBox(height: 8),
+                Text(blog.content, style: TextStyle(color: Colors.grey.shade600, height: 1.5, fontSize: 13), maxLines: 3, overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Icon(LucideIcons.shieldCheck, size: 12, color: Colors.blue),
+                    const SizedBox(width: 5),
+                    Text(blog.authorName, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.blue)),
+                    if (blog.authorRole.isNotEmpty) ...[
+                      Text(' · ', style: TextStyle(color: Colors.grey.shade400, fontSize: 11)),
+                      Text(blog.authorRole, style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+                    ],
+                    const Spacer(),
+                    Icon(LucideIcons.share2, size: 14, color: Colors.grey.shade400),
+                  ],
+                ),
+                if (blog.tags.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    children: blog.tags.map((t) => Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.grey.shade100)),
+                      child: Text('#$t', style: TextStyle(fontSize: 10, color: Colors.grey.shade600, fontWeight: FontWeight.bold)),
+                    )).toList(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+
+  void _showCreateBlogDialog() {
+    String selectedCategory = 'Family Law';
+    final tagsController = TextEditingController();
+    bool isSubmitting = false;
+
+    const categories = [
+      'Family Law', 'Divorce', 'Child Custody', 'Alimony',
+      'Domestic Violence', 'Property', 'General',
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+          child: Container(
+            height: MediaQuery.of(ctx).size.height * 0.88,
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            child: Column(
+              children: [
+                const SizedBox(height: 12),
+                Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(2))),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(color: Colors.indigo.shade50, borderRadius: BorderRadius.circular(12)),
+                        child: Icon(LucideIcons.edit3, color: Colors.indigo.shade700, size: 20),
+                      ),
+                      const SizedBox(width: 14),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Write an Article', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+                          Text('Submitted for admin review before publishing', style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Category picker
+                        const Text('CATEGORY', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 1, color: Colors.grey)),
+                        const SizedBox(height: 8),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: categories.map((cat) {
+                              final active = selectedCategory == cat;
+                              return GestureDetector(
+                                onTap: () => setSheet(() => selectedCategory = cat),
+                                child: Container(
+                                  margin: const EdgeInsets.only(right: 8),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: active ? Colors.indigo.shade700 : Colors.grey.shade50,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: active ? Colors.indigo.shade700 : Colors.grey.shade200),
+                                  ),
+                                  child: Text(cat, style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: active ? Colors.white : Colors.grey.shade700)),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        // Title
+                        const Text('TITLE', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 1, color: Colors.grey)),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _blogTitleController,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                          decoration: InputDecoration(
+                            hintText: 'e.g. Understanding Rajnesh v. Neha Guidelines',
+                            fillColor: Colors.grey.shade50,
+                            filled: true,
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        // Content
+                        const Text('CONTENT', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 1, color: Colors.grey)),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _blogContentController,
+                          maxLines: 10,
+                          onChanged: (_) => setSheet(() {}),
+                          style: const TextStyle(fontSize: 14, height: 1.6),
+                          decoration: InputDecoration(
+                            hintText: 'Write your article here. Use clear, accessible language for non-legal readers...',
+                            fillColor: Colors.grey.shade50,
+                            filled: true,
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Text(
+                            '${_blogContentController.text.split(' ').where((w) => w.isNotEmpty).length} words',
+                            style: TextStyle(fontSize: 10, color: Colors.grey.shade400),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        // Tags
+                        const Text('TAGS (comma-separated)', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, letterSpacing: 1, color: Colors.grey)),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: tagsController,
+                          decoration: InputDecoration(
+                            hintText: 'e.g. divorce, alimony, family law',
+                            fillColor: Colors.grey.shade50,
+                            filled: true,
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        // Admin review notice
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.shade50,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: Colors.amber.shade100),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(LucideIcons.alertCircle, size: 16, color: Colors.amber.shade700),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Your article will be reviewed by our admin team before being published. It will also appear on lexaniai.com once approved.',
+                                  style: TextStyle(fontSize: 11, color: Colors.amber.shade900, height: 1.4),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton(
+                            onPressed: isSubmitting ? null : () async {
+                              if (_blogTitleController.text.trim().isEmpty || _blogContentController.text.trim().isEmpty) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Title and content are required.')),
+                                );
+                                return;
+                              }
+                              setSheet(() => isSubmitting = true);
+                              try {
+                                final auth = Provider.of<AuthService>(context, listen: false);
+                                final firestore = Provider.of<FirestoreService>(context, listen: false);
+                                final profile = await firestore.getUserProfile(auth.currentUserId ?? '');
+                                final myChannel = await firestore.getChannelByOwner(auth.currentUserId!);
+
+                                final rawTags = tagsController.text.split(',').map((t) => t.trim()).where((t) => t.isNotEmpty).toList();
+
+                                await firestore.addBlogPost(BlogPost(
+                                  id: '',
+                                  authorId: auth.currentUserId!,
+                                  authorName: myChannel != null ? myChannel.name : (profile?.fullName ?? 'Legal Expert'),
+                                  authorRole: profile?.userRole ?? '',
+                                  title: _blogTitleController.text.trim(),
+                                  content: _blogContentController.text.trim(),
+                                  category: selectedCategory,
+                                  tags: rawTags,
+                                  createdAt: DateTime.now(),
+                                ));
+
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                _blogTitleController.clear();
+                                _blogContentController.clear();
+                                tagsController.clear();
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: const Text('Article submitted! Our team will review it shortly.'),
+                                      backgroundColor: Colors.green.shade600,
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                setSheet(() => isSubmitting = false);
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Submission failed: $e'), backgroundColor: Colors.red),
+                                  );
+                                }
+                              }
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.indigo.shade700,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 18),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                              textStyle: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+                            ),
+                            child: isSubmitting
+                                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                                : const Text('SUBMIT FOR ADMIN REVIEW'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 }
-
-  // Sample blog card widget
-  Widget _buildSampleBlogCard() {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 8, offset: const Offset(0, 4))],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: const [
-          Text('BBC News Summary', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
-          SizedBox(height: 8),
-          Text('A concise summary of the BBC article goes here. This is a placeholder verified blog post visible to all users.', style: TextStyle(fontSize: 14, color: Colors.grey)),
-        ],
-      ),
-    );
-  }

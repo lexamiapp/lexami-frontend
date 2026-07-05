@@ -12,7 +12,9 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import '../services/firestore_service.dart';
 import '../models/legal_case.dart';
 import '../services/gemini_service.dart';
+import '../services/ecourts_service.dart';
 import 'case_chat_screen.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class CaseDetailScreen extends StatefulWidget {
   final LegalCase legalCase;
@@ -37,6 +39,10 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
   String? _predictionResult;
   bool _isFetchingPrecedents = false;
   bool _isScanning = false;
+
+  // --- CNR State ---
+  bool _isSyncingCnr = false;
+  String? _cnrSyncMessage;
 
   // --- Budgeting State ---
   final _budgetController = TextEditingController();
@@ -281,6 +287,227 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
     );
   }
 
+  // --- CNR Methods ---
+
+  Future<void> _syncCnr(LegalCase liveCase) async {
+    final cnr = liveCase.cnrNumber;
+    if (cnr == null || cnr.isEmpty) {
+      _showAddCnrDialog(liveCase);
+      return;
+    }
+    setState(() { _isSyncingCnr = true; _cnrSyncMessage = null; });
+    try {
+      final ecourts = Provider.of<EcourtsService>(context, listen: false);
+      final data = await ecourts.fetchByCnr(cnr);
+      if (!mounted) return;
+      if (data != null) {
+        final firestore = Provider.of<FirestoreService>(context, listen: false);
+        await firestore.updateCaseCnrData(
+          liveCase.id,
+          cnrNumber: cnr,
+          courtName: data.courtName.isNotEmpty ? data.courtName : null,
+          district: data.district.isNotEmpty ? data.district : null,
+          state: data.state.isNotEmpty ? data.state : null,
+          nextHearingFromCnr: data.nextHearingDate,
+        );
+        setState(() { _cnrSyncMessage = 'Synced — ${data.caseStatus.isNotEmpty ? data.caseStatus : "details updated"}'; });
+      } else {
+        setState(() { _cnrSyncMessage = 'Auto-sync failed. Open eCourts web portal instead.'; });
+      }
+    } catch (e) {
+      setState(() { _cnrSyncMessage = 'Sync error. Try again later.'; });
+    } finally {
+      setState(() => _isSyncingCnr = false);
+    }
+  }
+
+  void _showAddCnrDialog(LegalCase liveCase) {
+    final ctrl = TextEditingController(text: liveCase.cnrNumber ?? '');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('eCourt CNR Number', style: TextStyle(fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Enter the CNR (Case Number Record) from eCourts India to enable auto-sync of hearing dates and case status.',
+                style: TextStyle(fontSize: 13, color: Colors.grey)),
+            const SizedBox(height: 16),
+            TextField(
+              controller: ctrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: InputDecoration(
+                labelText: 'CNR Number',
+                hintText: 'e.g., DLDC010090842023',
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                prefixIcon: const Icon(LucideIcons.hash, size: 18),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () async {
+              final cnr = ctrl.text.trim().toUpperCase();
+              if (cnr.isEmpty) return;
+              Navigator.pop(ctx);
+              final firestore = Provider.of<FirestoreService>(context, listen: false);
+              await firestore.updateCaseCnrData(liveCase.id, cnrNumber: cnr);
+              if (mounted) _syncCnr(liveCase.copyWith(cnrNumber: cnr));
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.blue.shade700, foregroundColor: Colors.white),
+            child: const Text('Save & Sync'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusChip(LegalCase liveCase) {
+    const statuses = ['Pending', 'Active', 'Closed', 'Disposed'];
+    final color = liveCase.status == 'Active'
+        ? Colors.blue
+        : liveCase.status == 'Pending'
+            ? Colors.amber.shade700
+            : Colors.green;
+
+    return GestureDetector(
+      onTap: () async {
+        final picked = await showDialog<String>(
+          context: context,
+          builder: (ctx) => SimpleDialog(
+            title: const Text('Change Case Status', style: TextStyle(fontWeight: FontWeight.bold)),
+            children: statuses.map((s) => SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, s),
+              child: Text(s, style: TextStyle(
+                fontWeight: s == liveCase.status ? FontWeight.bold : FontWeight.normal,
+                color: s == liveCase.status ? Colors.blue : null,
+              )),
+            )).toList(),
+          ),
+        );
+        if (picked != null && picked != liveCase.status && mounted) {
+          final firestore = Provider.of<FirestoreService>(context, listen: false);
+          await firestore.updateCaseStatus(liveCase.id, picked);
+        }
+      },
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: color.withValues(alpha: 0.4)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(liveCase.status, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: color)),
+            const SizedBox(width: 4),
+            Icon(LucideIcons.chevronsUpDown, size: 12, color: color),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCnrSection(LegalCase liveCase) {
+    final hasCnr = liveCase.cnrNumber != null && liveCase.cnrNumber!.isNotEmpty;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: hasCnr ? Colors.blue.shade100 : Colors.grey.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(LucideIcons.landmark, size: 16, color: hasCnr ? Colors.blue.shade700 : Colors.grey),
+              const SizedBox(width: 8),
+              const Text('ECOURT LINK', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Colors.grey, letterSpacing: 1.1)),
+              const Spacer(),
+              if (hasCnr)
+                TextButton.icon(
+                  onPressed: () => launchUrl(Uri.parse(EcourtsService.webUrl(liveCase.cnrNumber!))),
+                  icon: const Icon(LucideIcons.externalLink, size: 12),
+                  label: const Text('View on eCourts', style: TextStyle(fontSize: 11)),
+                  style: TextButton.styleFrom(foregroundColor: Colors.blue),
+                ),
+            ],
+          ),
+          if (hasCnr) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8, runSpacing: 6,
+              children: [
+                _cnrChip(LucideIcons.hash, liveCase.cnrNumber!, Colors.blue),
+                if (liveCase.courtName != null) _cnrChip(LucideIcons.building2, liveCase.courtName!, Colors.indigo),
+                if (liveCase.district != null) _cnrChip(LucideIcons.mapPin, '${liveCase.district}${liveCase.state != null ? ", ${liveCase.state}" : ""}', Colors.teal),
+                if (liveCase.nextHearingFromCnr != null)
+                  _cnrChip(LucideIcons.calendarDays, 'Next: ${DateFormat('dd MMM yyyy').format(liveCase.nextHearingFromCnr!)}', Colors.amber.shade700),
+              ],
+            ),
+            if (liveCase.cnrLastSynced != null) ...[
+              const SizedBox(height: 8),
+              Text('Last synced: ${DateFormat('dd MMM, hh:mm a').format(liveCase.cnrLastSynced!)}',
+                  style: TextStyle(fontSize: 10, color: Colors.grey.shade400)),
+            ],
+          ] else ...[
+            const SizedBox(height: 8),
+            const Text('Add your CNR number to auto-sync court dates and case status from eCourts India.',
+                style: TextStyle(fontSize: 12, color: Colors.grey)),
+          ],
+          if (_cnrSyncMessage != null) ...[
+            const SizedBox(height: 8),
+            Text(_cnrSyncMessage!,
+                style: TextStyle(fontSize: 11, color: _cnrSyncMessage!.startsWith('Synced') ? Colors.green.shade700 : Colors.red.shade600, fontWeight: FontWeight.bold)),
+          ],
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _isSyncingCnr ? null : () => _syncCnr(liveCase),
+              icon: _isSyncingCnr
+                  ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                  : Icon(hasCnr ? LucideIcons.refreshCw : LucideIcons.plus, size: 14),
+              label: Text(
+                _isSyncingCnr ? 'Syncing...' : hasCnr ? 'Sync with eCourts' : 'Add CNR Number',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.blue.shade700,
+                side: BorderSide(color: Colors.blue.shade200),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _cnrChip(IconData icon, String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(color: color.withOpacity(0.1), borderRadius: BorderRadius.circular(8)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 10, color: color),
+          const SizedBox(width: 4),
+          Text(label, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: color)),
+        ],
+      ),
+    );
+  }
+
   // --- AI Logic Methods ---
 
   Future<void> _generateAiSummary(List<CaseTimelineEntry> timeline) async {
@@ -454,6 +681,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
             ]),
             backgroundColor: Colors.white, elevation: 0, foregroundColor: Colors.black,
             actions: [
+              _buildStatusChip(liveCase),
               IconButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => CaseChatScreen(legalCase: liveCase))), icon: const Icon(LucideIcons.messagesSquare, size: 20)),
               IconButton(onPressed: () => _fetchPrecedents(liveCase), icon: _isFetchingPrecedents ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(LucideIcons.bookOpen, size: 20)),
               const SizedBox(width: 8),
@@ -464,6 +692,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                _buildCnrSection(liveCase),
                 _buildAiInsightSection(liveCase),
                 const SizedBox(height: 16),
                 _buildOutcomePredictionTrigger(liveCase),

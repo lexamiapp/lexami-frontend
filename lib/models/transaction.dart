@@ -1,5 +1,5 @@
 enum TransactionType { credit, debit }
-enum TransactionCategory { wallet_recharge, call_payment, consultation_fee, referral_bonus, withdrawal }
+enum TransactionCategory { wallet_recharge, call_payment, consultation_fee, contact_reveal, referral_bonus, withdrawal }
 
 class AppTransaction {
   final String id;

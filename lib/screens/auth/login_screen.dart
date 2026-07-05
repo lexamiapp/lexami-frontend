@@ -87,7 +87,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 TextButton(
                   onPressed: () {
                     Navigator.pop(ctx);
-                    context.go('/signup');
+                    context.go('/role-select');
                   },
                   child: const Text(
                     'Create a new account',
@@ -261,7 +261,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     children: [
                       const Text("Don't have an account?", style: TextStyle(color: Colors.blueGrey, fontWeight: FontWeight.w500)),
                       TextButton(
-                        onPressed: () => context.go('/signup'),
+                        onPressed: () => context.go('/role-select'),
                         child: const Text('SIGN UP', style: TextStyle(fontWeight: FontWeight.w900, color: Color(0xFF3B82F6))),
                       ),
                     ],

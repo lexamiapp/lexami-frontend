@@ -1,5 +1,4 @@
 import 'dart:io' as io;
-import 'dart:async';
 import 'dart:typed_data';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -10,7 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import '../../services/auth_service.dart';
-import '../../services/advisor_service.dart';
+import '../../services/firestore_service.dart';
 import '../../models/advisor.dart';
 
 class AdvisorRegistrationScreen extends StatefulWidget {
@@ -179,8 +178,10 @@ class _AdvisorRegistrationScreenState extends State<AdvisorRegistrationScreen> {
       // Update progress dialog
       if (mounted) {
         Navigator.pop(context); // Close progress dialog
-        _showProgressDialog('Submitting to server...');
+        _showProgressDialog('Saving your application...');
       }
+
+      final firestore = Provider.of<FirestoreService>(context, listen: false);
 
       // Create advisor registration data
       final advisorData = {
@@ -227,19 +228,9 @@ class _AdvisorRegistrationScreenState extends State<AdvisorRegistrationScreen> {
         'authorityName': _authorityNameController.text,
         'designation': _designationController.text,
         'authorityDate': _authorityDate?.toIso8601String(),
-
-        // Admin fields
-        'verificationStatus': 'pending',
-        'appliedAt': DateTime.now().toIso8601String(),
-        'isVerified': false,
       };
 
-      print('Sending registration data to MongoDB backend...');
-      await AdvisorService.submitAdvisorOnboarding(advisorData)
-          .timeout(const Duration(seconds: 30), onTimeout: () {
-        throw TimeoutException('Backend submission timeout - server not responding');
-      });
-      print('✓ Registration submitted successfully to MongoDB');
+      await firestore.submitAdvisorApplication(uid, advisorData);
 
       if (mounted) {
         // Close progress dialog using its own context
@@ -263,21 +254,10 @@ class _AdvisorRegistrationScreenState extends State<AdvisorRegistrationScreen> {
         });
       }
     } catch (e) {
-      print('ERROR during registration: $e');
       if (mounted) {
-        Navigator.pop(_dialogContext); // Close progress dialog using its context
+        Navigator.pop(_dialogContext);
       }
-      String errorMessage = 'Registration failed';
-      if (e.toString().contains('TimeoutException')) {
-        errorMessage = '⏱️ Request timed out. Check your internet connection and try again.';
-      } else if (e.toString().contains('SocketException')) {
-        errorMessage = '🔌 Internet connection error. Check your connection.';
-      } else if (e.toString().contains('Certificate')) {
-        errorMessage = '🔒 SSL Certificate error. Try again in a moment.';
-      } else {
-        errorMessage = '❌ Error: ${e.toString()}';
-      }
-      _showError(errorMessage);
+      _showError('Registration failed: ${e.toString()}');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }

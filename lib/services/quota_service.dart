@@ -18,45 +18,44 @@ class QuotaService {
   DocumentReference _quotaRef(String uid) =>
       _db.collection('users').doc(uid).collection('quota').doc(_today());
 
+  /// Atomically checks quota and consumes one call in a single Firestore
+  /// transaction, eliminating the race condition between a separate read and
+  /// write. Returns true if the call was allowed and recorded, false if the
+  /// user is over quota.
+  Future<bool> checkAndConsume(String uid) async {
+    bool allowed = false;
+    try {
+      await _db.runTransaction((tx) async {
+        final snap = await tx.get(_quotaRef(uid));
+        final count = snap.exists
+            ? (snap.data() as Map<String, dynamic>)['count'] as int? ?? 0
+            : 0;
+        if (count < ConfigService.dailyAiQuota) {
+          tx.set(
+            _quotaRef(uid),
+            {
+              'count': count + 1,
+              'limit': ConfigService.dailyAiQuota,
+              'updatedAt': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true),
+          );
+          allowed = true;
+        }
+      });
+    } catch (_) {
+      // Fail open — don't block the user if Firestore is unreachable
+      return true;
+    }
+    return allowed;
+  }
+
   /// Returns how many AI calls the user has made today.
   Future<int> getTodayUsage(String uid) async {
     try {
       final snap = await _quotaRef(uid).get();
       if (!snap.exists) return 0;
       return (snap.data() as Map<String, dynamic>)['count'] as int? ?? 0;
-    } catch (_) {
-      return 0; // Fail open — don't block user if Firestore is unreachable
-    }
-  }
-
-  /// Returns true if the user still has quota remaining today.
-  Future<bool> canMakeAiCall(String uid) async {
-    final used = await getTodayUsage(uid);
-    return used < ConfigService.dailyAiQuota;
-  }
-
-  /// Records one AI call. Returns the new usage count.
-  Future<int> recordAiCall(String uid) async {
-    try {
-      final ref = _quotaRef(uid);
-      await _db.runTransaction((tx) async {
-        final snap = await tx.get(ref);
-        if (snap.exists) {
-          final current = (snap.data() as Map<String, dynamic>)['count'] as int? ?? 0;
-          tx.update(ref, {
-            'count': current + 1,
-            'limit': ConfigService.dailyAiQuota,
-            'updatedAt': FieldValue.serverTimestamp(),
-          });
-        } else {
-          tx.set(ref, {
-            'count': 1,
-            'limit': ConfigService.dailyAiQuota,
-            'updatedAt': FieldValue.serverTimestamp(),
-          });
-        }
-      });
-      return await getTodayUsage(uid);
     } catch (_) {
       return 0;
     }
@@ -79,9 +78,7 @@ class QuotaStatus {
   int get remaining => (limit - used).clamp(0, limit);
   bool get isExceeded => used >= limit;
 
-  /// Compact display e.g. "7/10 AI calls used today"
   String get summaryText => '$used/$limit AI analyses used today';
 
-  /// Color: green → orange → red based on usage
   double get fractionUsed => limit > 0 ? used / limit : 1.0;
 }

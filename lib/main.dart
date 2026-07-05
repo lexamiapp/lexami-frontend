@@ -7,26 +7,34 @@ import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
 import 'firebase_options.dart';
 import 'utils/app_localizations.dart';
+import 'utils/constants.dart';
 import 'providers/language_provider.dart';
 
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'services/auth_service.dart';
 import 'services/firestore_service.dart';
 import 'services/gemini_service.dart';
 import 'services/local_ai_service.dart';
 import 'services/config_service.dart';
+import 'services/notification_service.dart';
 
 import 'screens/auth/login_screen.dart';
 import 'screens/auth/signup_screen.dart';
 import 'screens/auth/verification_waiting_screen.dart';
+import 'screens/auth/role_selection_screen.dart';
+import 'screens/auth/lawyer_registration_screen.dart';
+import 'screens/auth/counsellor_registration_screen.dart';
+import 'screens/auth/retired_judge_registration_screen.dart';
 import 'screens/home_screen.dart';
-import 'screens/lawyer/advisor_search_screen.dart';
 import 'screens/ai_match_screen.dart';
+import 'utils/professional_state.dart';
 import 'screens/alimony_calculator_screen.dart';
 import 'screens/alimony_tracker_screen.dart';
 import 'screens/voice_to_text_screen.dart';
 import 'screens/doc_generator_screen.dart';
 import 'screens/my_cases_screen.dart';
-import 'screens/call_screen.dart';
+import 'screens/my_connections_screen.dart';
+import 'screens/direct_message_screen.dart';
 import 'screens/child_custody/child_custody_hub.dart';
 import 'screens/child_custody/parenting_plan_screen.dart';
 import 'screens/child_custody/child_profile_screen.dart';
@@ -43,7 +51,11 @@ import 'screens/admin_dashboard_screen.dart';
 import 'screens/notification_screen.dart';
 import 'screens/evidence_vault_screen.dart';
 import 'screens/family_dispute_solution_screen.dart';
+import 'screens/client_discovery_screen.dart';
+import 'screens/advisors_tab_router.dart';
+import 'models/user_profile.dart';
 import 'services/google_drive_service.dart';
+import 'services/ecourts_service.dart';
 
 // Shared AuthService instance
 final authService = AuthService();
@@ -53,10 +65,10 @@ void main() async {
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
-  // Fetch Remote Config (Gemini key + feature flags) — fail-safe
-  await ConfigService.init();
+  // Must be registered before runApp so the OS can wake the app for background messages
+  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
-  // Background warmup for Node.js backend on Render.com (prevents cold starts)
+  await ConfigService.init();
   LocalAIService().warmup().catchError((_) {});
 
   runApp(const LexAniApp());
@@ -83,6 +95,7 @@ class LexAniApp extends StatelessWidget {
         }),
         Provider(create: (_) => LocalAIService()),
         Provider(create: (_) => GoogleDriveService()),
+        Provider(create: (_) => EcourtsService()),
       ],
       child: Consumer<LanguageProvider>(
         builder: (context, languageProvider, child) {
@@ -127,16 +140,40 @@ final _router = GoRouter(
       pageBuilder: (context, state) => const NoTransitionPage(child: LoginScreen()),
     ),
     GoRoute(
+      path: '/role-select',
+      pageBuilder: (context, state) =>
+          const NoTransitionPage(child: RoleSelectionScreen()),
+    ),
+    GoRoute(
       path: '/signup',
-      pageBuilder: (context, state) => const NoTransitionPage(child: SignUpScreen()),
+      pageBuilder: (context, state) {
+        final role = state.extra as String? ?? 'litigant';
+        return NoTransitionPage(child: SignUpScreen(userRole: role));
+      },
     ),
     GoRoute(
       path: '/verify-email',
-      pageBuilder: (context, state) => const NoTransitionPage(child: VerificationWaitingScreen()),
+      pageBuilder: (context, state) =>
+          const NoTransitionPage(child: VerificationWaitingScreen()),
+    ),
+    GoRoute(
+      path: '/lawyer-registration',
+      pageBuilder: (context, state) =>
+          const NoTransitionPage(child: LawyerRegistrationScreen()),
+    ),
+    GoRoute(
+      path: '/counsellor-registration',
+      pageBuilder: (context, state) =>
+          const NoTransitionPage(child: CounsellorRegistrationScreen()),
+    ),
+    GoRoute(
+      path: '/retired-judge-registration',
+      pageBuilder: (context, state) =>
+          const NoTransitionPage(child: RetiredJudgeRegistrationScreen()),
     ),
     StatefulShellRoute.indexedStack(
       builder: (context, state, navigationShell) {
-        return Scaffold_With_NavBar(navigationShell: navigationShell);
+        return ScaffoldWithNavBar(navigationShell: navigationShell);
       },
       branches: [
         StatefulShellBranch(
@@ -155,6 +192,7 @@ final _router = GoRouter(
                 GoRoute(path: 'library', pageBuilder: (context, state) => const NoTransitionPage(child: LegalLibraryScreen())),
                 GoRoute(path: 'register-advisor', pageBuilder: (context, state) => const NoTransitionPage(child: AdvisorRegistrationScreen())),
                 GoRoute(path: 'family-solution', pageBuilder: (context, state) => const NoTransitionPage(child: FamilyDisputeSolutionScreen())),
+                GoRoute(path: 'client-discovery', pageBuilder: (context, state) => const NoTransitionPage(child: ClientDiscoveryScreen())),
                 GoRoute(
                   path: 'custody',
                   pageBuilder: (context, state) => const NoTransitionPage(child: ChildCustodyHubScreen()),
@@ -189,10 +227,32 @@ final _router = GoRouter(
           routes: [GoRoute(path: '/my-cases', pageBuilder: (context, state) => const NoTransitionPage(child: MyCasesScreen()))],
         ),
         StatefulShellBranch(
-          routes: [GoRoute(path: '/call', pageBuilder: (context, state) => const NoTransitionPage(child: CallScreen()))],
+          routes: [
+            GoRoute(
+              path: '/connections',
+              pageBuilder: (context, state) => const NoTransitionPage(child: MyConnectionsScreen()),
+              routes: [
+                GoRoute(
+                  path: 'chat',
+                  pageBuilder: (context, state) {
+                    final extra = state.extra as Map<String, dynamic>;
+                    return NoTransitionPage(
+                      child: DirectMessageScreen(
+                        chatId: extra['chatId'] as String,
+                        otherUid: extra['otherUid'] as String,
+                        otherName: extra['otherName'] as String,
+                        otherPhotoUrl: extra['otherPhotoUrl'] as String?,
+                        otherRole: extra['otherRole'] as String? ?? '',
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ],
         ),
         StatefulShellBranch(
-          routes: [GoRoute(path: '/advisors', pageBuilder: (context, state) => NoTransitionPage(child: AdvisorSearchScreen()))],
+          routes: [GoRoute(path: '/advisors', pageBuilder: (context, state) => const NoTransitionPage(child: AdvisorsTabRouter()))],
         ),
         StatefulShellBranch(
           routes: [
@@ -228,47 +288,139 @@ final _router = GoRouter(
     final path = state.uri.path;
 
     if (!isLoggedIn) {
-      if (path == '/login' || path == '/signup') return null;
+      if (path == '/login' || path == '/signup' || path == '/role-select') {
+        return null;
+      }
       return '/login';
     }
 
     if (isLoggedIn && !isVerified) {
-      if (path == '/verify-email') return null;
+      // Allow the credential-submission screens and the verify-email screen
+      // before email verification so professionals can complete their
+      // documents in one session.
+      const allowedUnverified = {
+        '/verify-email',
+        '/lawyer-registration',
+        '/counsellor-registration',
+        '/retired-judge-registration',
+      };
+      if (allowedUnverified.contains(path)) return null;
       return '/verify-email';
     }
 
     if (isLoggedIn && isVerified) {
-      if (path == '/login' || path == '/signup' || path == '/verify-email') return '/home';
+      if (path == '/login' ||
+          path == '/signup' ||
+          path == '/role-select' ||
+          path == '/verify-email') {
+        return '/home';
+      }
+    }
+
+    if (path == '/admin') {
+      final email = authService.currentUser?.email ?? '';
+      if (!AppConstants.adminEmails.contains(email)) {
+        return '/home';
+      }
     }
 
     return null;
   },
 );
 
-class Scaffold_With_NavBar extends StatelessWidget {
+class ScaffoldWithNavBar extends StatefulWidget {
   final StatefulNavigationShell navigationShell;
 
-  const Scaffold_With_NavBar({
+  const ScaffoldWithNavBar({
     required this.navigationShell,
     Key? key,
   }) : super(key: key ?? const ValueKey<String>('ScaffoldWithNavBar'));
 
   @override
+  State<ScaffoldWithNavBar> createState() => _ScaffoldWithNavBarState();
+}
+
+class _ScaffoldWithNavBarState extends State<ScaffoldWithNavBar> {
+  Stream<UserProfile?>? _profileStream;
+  String? _streamedUserId;
+  bool _fcmInitDone = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final auth = context.read<AuthService>();
+    final firestore = context.read<FirestoreService>();
+    final uid = auth.currentUserId;
+    // Re-create the stream whenever the logged-in user changes so a different
+    // user logging in after logout doesn't see stale profile data.
+    if (uid != null && uid != _streamedUserId) {
+      _streamedUserId = uid;
+      _profileStream = firestore.streamUserProfile(uid);
+      _fcmInitDone = false;
+      _initFcm(uid, firestore);
+    }
+  }
+
+  Future<void> _initFcm(String userId, FirestoreService firestore) async {
+    if (_fcmInitDone) return;
+    _fcmInitDone = true;
+
+    await NotificationService.init(userId: userId, firestore: firestore);
+    await NotificationService.setupNavigationHandlers((route) async {
+      if (mounted) _router.go(route);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: navigationShell,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: navigationShell.currentIndex,
-        onDestinationSelected: (index) => navigationShell.goBranch(index),
-        destinations: [
-          NavigationDestination(label: AppLocalizations.of(context)?.translate('home') ?? 'Home', icon: const Icon(Icons.home_outlined), selectedIcon: const Icon(Icons.home)),
-          NavigationDestination(label: AppLocalizations.of(context)?.translate('my_cases') ?? 'My Cases', icon: const Icon(LucideIcons.briefcase), selectedIcon: const Icon(Icons.work)),
-          NavigationDestination(label: AppLocalizations.of(context)?.translate('call') ?? 'Call', icon: const Icon(Icons.call_outlined), selectedIcon: const Icon(Icons.call)),
-          NavigationDestination(label: AppLocalizations.of(context)?.translate('advisors') ?? 'Advisors', icon: const Icon(LucideIcons.users), selectedIcon: const Icon(LucideIcons.users)),
-          NavigationDestination(label: AppLocalizations.of(context)?.translate('community') ?? 'Community', icon: const Icon(Icons.people_outline), selectedIcon: const Icon(Icons.people)),
-          NavigationDestination(label: AppLocalizations.of(context)?.translate('profile') ?? 'Profile', icon: const Icon(Icons.person_outline), selectedIcon: const Icon(Icons.person)),
-        ],
-      ),
+    return StreamBuilder<UserProfile?>(
+      stream: _profileStream ?? const Stream.empty(),
+      builder: (context, snap) {
+        final isProfessional = snap.data?.isProfessional ?? false;
+
+        return Scaffold(
+          body: widget.navigationShell,
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: widget.navigationShell.currentIndex,
+            onDestinationSelected: (index) =>
+                widget.navigationShell.goBranch(index),
+            destinations: [
+              NavigationDestination(
+                label: AppLocalizations.of(context)?.translate('home') ?? 'Home',
+                icon: const Icon(Icons.home_outlined),
+                selectedIcon: const Icon(Icons.home),
+              ),
+              NavigationDestination(
+                label: AppLocalizations.of(context)?.translate('my_cases') ?? 'My Cases',
+                icon: const Icon(LucideIcons.briefcase),
+                selectedIcon: const Icon(Icons.work),
+              ),
+              NavigationDestination(
+                label: 'Connections',
+                icon: const Icon(Icons.people_alt_outlined),
+                selectedIcon: const Icon(Icons.people_alt),
+              ),
+              NavigationDestination(
+                label: isProfessional
+                    ? 'Clients'
+                    : (AppLocalizations.of(context)?.translate('advisors') ?? 'Advisors'),
+                icon: Icon(isProfessional ? LucideIcons.searchCheck : LucideIcons.users),
+                selectedIcon: Icon(isProfessional ? LucideIcons.searchCheck : LucideIcons.users),
+              ),
+              NavigationDestination(
+                label: AppLocalizations.of(context)?.translate('community') ?? 'Community',
+                icon: const Icon(Icons.people_outline),
+                selectedIcon: const Icon(Icons.people),
+              ),
+              NavigationDestination(
+                label: AppLocalizations.of(context)?.translate('profile') ?? 'Profile',
+                icon: const Icon(Icons.person_outline),
+                selectedIcon: const Icon(Icons.person),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

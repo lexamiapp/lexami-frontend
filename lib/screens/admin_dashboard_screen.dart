@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../services/firestore_service.dart';
-import '../services/advisor_service.dart';
 import '../services/auth_service.dart';
 import '../models/advisor.dart';
 import '../models/user_profile.dart';
@@ -53,13 +52,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           }
 
           return StreamBuilder<List<Map<String, dynamic>>>(
-            stream: AdvisorService.streamAllAdvisors(),
+            stream: firestore.streamAdvisorApplications(),
             builder: (context, advisorSnap) {
               if (advisorSnap.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
-              
+
               final advisorsData = advisorSnap.data ?? [];
               final pendingAdvisors = advisorsData
-                  .map((m) => Advisor.fromMap(m, m['_id'] ?? ''))
+                  .map((m) => Advisor.fromMap(m, m['uid'] ?? m['id'] ?? ''))
                   .where((a) => _filterStatus == 'pending' ? !a.isVerified : a.verificationStatus == _filterStatus)
                   .toList();
                   
@@ -138,7 +137,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                     SizedBox(
                                       width: double.infinity,
                                       child: ElevatedButton.icon(
-                                        onPressed: () => AdvisorService.verifyAdvisor(advisor.id),
+                                        onPressed: () => firestore.approveAdvisorApplication(advisor.id, adminUser!.uid, adminUser.fullName),
                                         icon: const Icon(LucideIcons.eye, size: 16),
                                         label: const Text('APPROVE & VERIFY'),
                                         style: ElevatedButton.styleFrom(
@@ -155,7 +154,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                       children: [
                                         Expanded(
                                           child: ElevatedButton.icon(
-                                            onPressed: () => AdvisorService.verifyAdvisor(advisor.id),
+                                            onPressed: () => firestore.approveAdvisorApplication(advisor.id, adminUser!.uid, adminUser.fullName),
                                             icon: const Icon(LucideIcons.check, size: 16),
                                             label: const Text('APPROVE'),
                                             style: ElevatedButton.styleFrom(

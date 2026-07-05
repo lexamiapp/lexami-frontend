@@ -19,6 +19,7 @@ import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import '../widgets/evidence_selector.dart';
 import '../models/legal_case.dart';
+import '../widgets/case_selector_widget.dart';
 
 
 class AlimonyCalculatorScreen extends StatefulWidget {
@@ -48,7 +49,8 @@ class _AlimonyCalculatorScreenState extends State<AlimonyCalculatorScreen> {
   bool _isTranslating = false;
   String? _selectedLanguageCode;
   List<Map<String, dynamic>> _selectedVaultEvidence = [];
-  
+  LegalCase? _linkedCase;
+
   // Additional Context
   final _additionalContextController = TextEditingController();
 
@@ -64,6 +66,16 @@ class _AlimonyCalculatorScreenState extends State<AlimonyCalculatorScreen> {
     'pa': 'Punjabi (à¨ªà©°à¨œà¨¾à¨¬à©€)',
     'en': 'English (English)',
   };
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final picked = await CaseSelectorWidget.showPicker(context);
+      if (mounted && picked != null) setState(() => _linkedCase = picked);
+    });
+  }
 
   @override
   void dispose() {
@@ -419,9 +431,19 @@ class _AlimonyCalculatorScreenState extends State<AlimonyCalculatorScreen> {
         elevation: 0,
         backgroundColor: Colors.white,
       ),
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
+      body: Column(
+        children: [
+          CaseBannerBar(
+            selectedCase: _linkedCase,
+            onTap: () async {
+              final picked = await CaseSelectorWidget.showPicker(context);
+              if (mounted && picked != null) setState(() => _linkedCase = picked);
+            },
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
             _buildHeader(),
             Padding(
               padding: const EdgeInsets.all(24),
@@ -497,6 +519,9 @@ class _AlimonyCalculatorScreenState extends State<AlimonyCalculatorScreen> {
           ],
         ),
       ),
+    ),          // Expanded
+  ],            // body Column children
+),              // body Column
     );
   }
 

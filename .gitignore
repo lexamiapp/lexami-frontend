@@ -54,6 +54,11 @@ app.*.map.json
 auth_key.json
 service_account.json
 
+# Android signing — never commit these
+android/key.properties
+android/*.jks
+android/*.keystore
+
 # Large AI Assets (Optional: If you want to keep them on GitHub, comment these out)
 # ai_model/knowledge_base/
 # ai_model/faiss_index/

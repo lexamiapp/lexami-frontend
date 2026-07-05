@@ -21,6 +21,9 @@ import '../models/advisor.dart';
 import '../models/analysis_history.dart';
 import '../widgets/app_drawer.dart';
 import '../widgets/shimmer_loader.dart';
+import '../widgets/premium_upgrade_sheet.dart';
+import '../widgets/case_selector_widget.dart';
+import '../models/legal_case.dart';
 import 'package:http_parser/http_parser.dart';
 
 class AiMatchScreen extends StatefulWidget {
@@ -49,6 +52,9 @@ class _AiMatchScreenState extends State<AiMatchScreen> {
   bool _isTranslating = false;
   String? _selectedLanguageCode;
   List<Map<String, dynamic>> _selectedVaultEvidence = [];
+  LegalCase? _linkedCase;
+  // Kept so outer-state changes (timer, speech) can trigger modal rebuilds.
+  StateSetter? _modalSetState;
 
   final Map<String, String> _indianLanguages = {
     'hi': 'Hindi (हिन्दी)',
@@ -67,6 +73,11 @@ class _AiMatchScreenState extends State<AiMatchScreen> {
   void initState() {
     super.initState();
     _speech = stt.SpeechToText();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final picked = await CaseSelectorWidget.showPicker(context);
+      if (mounted && picked != null) setState(() => _linkedCase = picked);
+    });
   }
 
   @override
@@ -78,60 +89,68 @@ class _AiMatchScreenState extends State<AiMatchScreen> {
 
   void _toggleRecording() async {
     if (!_isRecording) {
-      // Show recording modal
+      // Show recording modal; clear _modalSetState when it closes.
       showModalBottomSheet(
         context: context,
         isDismissible: false,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
         builder: (context) => _buildRecordingModal(),
-      );
+      ).then((_) {
+        _modalSetState = null;
+      });
 
       bool available = await _speech.initialize(
         onStatus: (val) {
           if (val == 'done' || val == 'notListening') {
             _stopRecording();
+            _modalSetState?.call(() {});
           }
         },
         onError: (val) {
           _stopRecording();
-          Navigator.of(context).pop();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Microphone Error: ${val.errorMsg}'),
-              backgroundColor: Colors.red,
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+          _modalSetState?.call(() {});
+          if (mounted) Navigator.of(context).pop();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Microphone Error: ${val.errorMsg}'),
+                backgroundColor: Colors.red,
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
         },
       );
 
       if (available) {
         final systemLocale = await _speech.systemLocale();
+        if (!mounted) return;
         setState(() {
           _isRecording = true;
           _recordingDuration = 0;
           _recognizedText = '';
           _soundLevel = 0.0;
         });
+        // Sync the modal so it sees _isRecording = true immediately.
+        _modalSetState?.call(() {});
 
-        // Start timer
         _recordingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-          setState(() {
-            _recordingDuration++;
-          });
+          if (!mounted) { timer.cancel(); return; }
+          setState(() { _recordingDuration++; });
+          _modalSetState?.call(() {});
         });
 
         _speech.listen(
           onResult: (val) {
-            setState(() {
-              _recognizedText = val.recognizedWords;
-            });
+            if (!mounted) return;
+            setState(() { _recognizedText = val.recognizedWords; });
+            _modalSetState?.call(() {});
           },
           onSoundLevelChange: (level) {
-            setState(() {
-              _soundLevel = level;
-            });
+            if (!mounted) return;
+            setState(() { _soundLevel = level; });
+            _modalSetState?.call(() {});
           },
           listenMode: stt.ListenMode.dictation,
           localeId: systemLocale?.localeId ?? 'en_IN',
@@ -139,18 +158,21 @@ class _AiMatchScreenState extends State<AiMatchScreen> {
           partialResults: true,
         );
       } else {
-        Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Voice recording not supported on this device.'),
-            backgroundColor: Colors.orange,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        if (mounted) Navigator.of(context).pop();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Voice recording not supported on this device.'),
+              backgroundColor: Colors.orange,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
       }
     } else {
       _stopRecording();
-      Navigator.of(context).pop();
+      _modalSetState?.call(() {});
+      if (mounted) Navigator.of(context).pop();
     }
   }
 
@@ -248,11 +270,24 @@ class _AiMatchScreenState extends State<AiMatchScreen> {
       final auth = Provider.of<AuthService>(context, listen: false);
       final firestore = Provider.of<FirestoreService>(context, listen: false);
 
-      // Build prompt with case details
+      // Build prompt with case details — inject linked case context if available
+      final caseContext = _linkedCase == null ? '' : '''
+--- LINKED CASE ON RECORD ---
+Case Title: ${_linkedCase!.title}
+Registered Case Type: ${_linkedCase!.type}
+${_linkedCase!.courtName != null && _linkedCase!.courtName!.isNotEmpty ? 'Court: ${_linkedCase!.courtName}' : ''}
+${_linkedCase!.district != null && _linkedCase!.district!.isNotEmpty ? 'District: ${_linkedCase!.district}' : ''}
+${_linkedCase!.state != null && _linkedCase!.state!.isNotEmpty ? 'State: ${_linkedCase!.state}' : ''}
+${_linkedCase!.nextHearing != null ? 'Next Hearing Date: ${_linkedCase!.nextHearing.toString().split(' ')[0]}' : ''}
+${_linkedCase!.latestDescription.isNotEmpty ? 'Latest Case Update: ${_linkedCase!.latestDescription}' : ''}
+--- END CASE CONTEXT ---
+
+''';
+
       final prompt = '''
 You are LexAni AI — a specialist in Indian Family Law trained on district court, High Court, and Supreme Court judgments across all Indian states.
 
-CASE TYPE: $_selectedCaseType
+${caseContext}CASE TYPE: $_selectedCaseType
 CASE FACTS: ${_summaryController.text}
 
 Analyze ONLY the facts provided above. Do NOT use generic advice. Every section must be tailored to this specific case.
@@ -666,6 +701,7 @@ List the statutes and landmark cases cited above in a clean reference list.
         child: Column(
           children: [
             _buildHeader(),
+            _buildCaseLinkBar(),
             Padding(
               padding: const EdgeInsets.all(24.0),
               child: Column(
@@ -678,11 +714,45 @@ List the statutes and landmark cases cited above in a clean reference list.
                       child: SkeletonResult(),
                     ),
                   if (_analysisResult != null) _buildResultSection(),
+                  if (_analysisResult != null) _buildAiPremiumNudge(),
                 ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildCaseLinkBar() {
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+      child: Row(
+        children: [
+          const Text('Case:', style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold)),
+          const SizedBox(width: 8),
+          CaseSelectorWidget(
+            selectedCase: _linkedCase,
+            onCaseSelected: (c) => setState(() => _linkedCase = c),
+            compact: true,
+          ),
+          if (_linkedCase != null) ...[
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.green.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.green.shade200),
+              ),
+              child: Text(
+                'Context loaded',
+                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.green.shade700),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -941,6 +1011,44 @@ List the statutes and landmark cases cited above in a clean reference list.
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildAiPremiumNudge() {
+    return GestureDetector(
+      onTap: () => PremiumUpgradeSheet.show(context, trigger: PremiumTrigger.aiAnalysis),
+      child: Container(
+        margin: const EdgeInsets.only(top: 16),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [Colors.indigo.shade50, Colors.purple.shade50],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.indigo.shade100),
+        ),
+        child: Row(
+          children: [
+            Icon(LucideIcons.brainCircuit, size: 20, color: Colors.indigo.shade600),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Want unlimited analyses?',
+                    style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13, color: Colors.indigo.shade800)),
+                  const SizedBox(height: 2),
+                  Text('Free plan: 3/day. Premium removes the limit.',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.indigo.shade500)),
+                ],
+              ),
+            ),
+            Icon(LucideIcons.chevronRight, size: 16, color: Colors.indigo.shade400),
+          ],
+        ),
       ),
     );
   }
@@ -1267,6 +1375,8 @@ List the statutes and landmark cases cited above in a clean reference list.
   Widget _buildRecordingModal() {
     return StatefulBuilder(
       builder: (context, setModalState) {
+        // Store so outer state changes (timer, speech results) can drive rebuilds.
+        _modalSetState = setModalState;
         return Container(
           height: MediaQuery.of(context).size.height * 0.65,
           decoration: const BoxDecoration(
@@ -1487,8 +1597,14 @@ List the statutes and landmark cases cited above in a clean reference list.
             _buildControlButton(
               icon: _isRecording ? LucideIcons.square : LucideIcons.mic,
               label: _isRecording ? 'Stop' : 'Record',
-              onPressed: _toggleRecording,
-              backgroundColor: _isRecording ? Colors.red : Colors.white,
+              onPressed: _isRecording
+                  ? () {
+                      _stopRecording();
+                      _modalSetState?.call(() {});
+                      Navigator.of(context).pop();
+                    }
+                  : null,
+              backgroundColor: _isRecording ? Colors.red : Colors.white.withOpacity(0.3),
               iconColor: _isRecording
                   ? Colors.white
                   : const Color(0xFF1E3A8A),

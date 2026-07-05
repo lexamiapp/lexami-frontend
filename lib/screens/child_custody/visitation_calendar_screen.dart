@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:table_calendar/table_calendar.dart';
 import 'package:lucide_icons/lucide_icons.dart';
@@ -23,6 +24,10 @@ class _VisitationCalendarScreenState extends State<VisitationCalendarScreen> {
   List<CaseChildProfile> _availableProfiles = [];
   List<Map<String, dynamic>> _allEvents = [];
   bool _isLoading = true;
+  String? _error;
+
+  StreamSubscription<List<CaseChildProfile>>? _profileSub;
+  StreamSubscription<List<Map<String, dynamic>>>? _eventSub;
 
   // Event type config
   static const _eventTypes = [
@@ -48,19 +53,38 @@ class _VisitationCalendarScreenState extends State<VisitationCalendarScreen> {
     final uid = auth.currentUserId;
     if (uid == null) { setState(() => _isLoading = false); return; }
 
-    firestore.streamChildProfiles(uid).listen((profiles) {
-      if (mounted) setState(() {
-        _availableProfiles = profiles;
-        _isLoading = false;
-        if (profiles.isNotEmpty && _selectedProfile == null) {
-          _selectedProfile = profiles.first;
-        }
-      });
-    });
+    _profileSub = firestore.streamChildProfiles(uid).listen(
+      (profiles) {
+        if (mounted) setState(() {
+          _availableProfiles = profiles;
+          _isLoading = false;
+          _error = null;
+          if (profiles.isNotEmpty && _selectedProfile == null) {
+            _selectedProfile = profiles.first;
+          }
+        });
+      },
+      onError: (e) {
+        if (mounted) setState(() {
+          _isLoading = false;
+          _error = 'Failed to load profiles. Please try again.';
+        });
+      },
+    );
 
-    firestore.streamVisitationEvents(uid).listen((events) {
-      if (mounted) setState(() => _allEvents = events);
-    });
+    _eventSub = firestore.streamVisitationEvents(uid).listen(
+      (events) {
+        if (mounted) setState(() => _allEvents = events);
+      },
+      onError: (_) {},
+    );
+  }
+
+  @override
+  void dispose() {
+    _profileSub?.cancel();
+    _eventSub?.cancel();
+    super.dispose();
   }
 
   List<Map<String, dynamic>> _eventsForDay(DateTime day) {
@@ -214,6 +238,17 @@ class _VisitationCalendarScreenState extends State<VisitationCalendarScreen> {
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(LucideIcons.wifiOff, size: 48, color: Colors.red.shade200),
+                    const SizedBox(height: 12),
+                    Text(_error!, style: TextStyle(color: Colors.red.shade400)),
+                    const SizedBox(height: 16),
+                    ElevatedButton(onPressed: () { setState(() { _isLoading = true; _error = null; }); _loadProfiles(); }, child: const Text('Retry')),
+                  ],
+                ))
           : _availableProfiles.isEmpty
               ? _buildNoProfileState()
               : Column(

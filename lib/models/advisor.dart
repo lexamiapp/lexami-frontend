@@ -107,26 +107,29 @@ class Advisor {
   }
 
   factory Advisor.fromMap(Map<String, dynamic> map, String id) {
+    final appliedRaw = map['appliedAt'] ?? map['submittedAt'];
+    final reviewedRaw = map['reviewedAt'];
     return Advisor(
       id: id,
-      name: map['name'] ?? '',
+      name: map['name'] ?? map['fullName'] ?? '',
       category: map['category'] ?? 'Advocate',
-      specialization: map['specialization'] ?? '',
-      experience: (map['experience'] as num?)?.toDouble() ?? 0.0,
+      specialization: map['specialization'] ?? map['areaOfPractice'] ?? '',
+      experience: (map['experience'] as num?)?.toDouble() ??
+          (map['yearsOfPractice'] as num?)?.toDouble() ?? 0.0,
       successRate: (map['successRate'] as num?)?.toDouble() ?? 0.0,
       casesWon: map['casesWon'] ?? 0,
       pricePerMin: (map['pricePerMin'] as num?)?.toDouble() ?? 0.0,
       rating: (map['rating'] as num?)?.toDouble() ?? 0.0,
-      country: map['country'] ?? '',
-      state: map['state'] ?? '',
+      country: map['country'] ?? map['nationality'] ?? '',
+      state: map['state'] ?? map['stateBarCouncil'] ?? '',
       district: map['district'] ?? '',
       city: map['city'] ?? '',
-      officeAddress: map['officeAddress'] ?? '',
+      officeAddress: map['officeAddress'] ?? map['chamberAddress'] ?? '',
       profileImageUrl: map['profileImageUrl'],
       languagesSpoken: List<String>.from(map['languagesSpoken'] ?? []),
       isOnline: map['isOnline'] ?? false,
       ratingScore: (map['ratingScore'] as num?)?.toDouble() ?? 0.0,
-      barRegistrationNumber: map['barRegistrationNumber'],
+      barRegistrationNumber: map['barRegistrationNumber'] ?? map['enrollmentNumber'],
       stateBarCouncil: map['stateBarCouncil'],
       enrollmentYear: map['enrollmentYear'],
       certificationNumber: map['certificationNumber'],
@@ -135,10 +138,10 @@ class Advisor {
       retirementYear: map['retirementYear'],
       verificationStatus: map['verificationStatus'] ?? 'pending',
       isVerified: map['isVerified'] ?? false,
-      appliedAt: map['appliedAt'] != null ? DateTime.tryParse(map['appliedAt']) : null,
+      appliedAt: appliedRaw is String ? DateTime.tryParse(appliedRaw) : null,
       reviewedBy: map['reviewedBy'],
       reviewerName: map['reviewerName'],
-      reviewedAt: map['reviewedAt'] != null ? DateTime.tryParse(map['reviewedAt']) : null,
+      reviewedAt: reviewedRaw is String ? DateTime.tryParse(reviewedRaw) : null,
     );
   }
 }

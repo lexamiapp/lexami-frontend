@@ -7,6 +7,8 @@ import '../services/firestore_service.dart';
 import '../models/alimony_record.dart';
 import '../services/gemini_service.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import '../models/legal_case.dart';
+import '../widgets/case_selector_widget.dart';
 
 class AlimonyTrackerScreen extends StatefulWidget {
   const AlimonyTrackerScreen({super.key});
@@ -22,6 +24,17 @@ class _AlimonyTrackerScreenState extends State<AlimonyTrackerScreen> {
   final _spouseIncomeController = TextEditingController();
   String _type = 'paid';
   bool _isAuditing = false;
+  LegalCase? _linkedCase;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final picked = await CaseSelectorWidget.showPicker(context);
+      if (mounted && picked != null) setState(() => _linkedCase = picked);
+    });
+  }
 
   void _showAddEntryDialog() {
     showDialog(
@@ -175,9 +188,19 @@ class _AlimonyTrackerScreenState extends State<AlimonyTrackerScreen> {
             ),
         ],
       ),
-      body: auth.currentUserId == null 
-        ? const Center(child: Text('Please login to track alimony'))
-        : StreamBuilder<List<AlimonyRecord>>(
+      body: Column(
+        children: [
+          CaseBannerBar(
+            selectedCase: _linkedCase,
+            onTap: () async {
+              final picked = await CaseSelectorWidget.showPicker(context);
+              if (mounted && picked != null) setState(() => _linkedCase = picked);
+            },
+          ),
+          Expanded(
+            child: auth.currentUserId == null
+              ? const Center(child: Text('Please login to track alimony'))
+              : StreamBuilder<List<AlimonyRecord>>(
             stream: firestore.streamAlimonyRecords(auth.currentUserId!),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
@@ -219,6 +242,9 @@ class _AlimonyTrackerScreenState extends State<AlimonyTrackerScreen> {
               );
             },
           ),
+          ),   // Expanded
+        ],     // body Column children
+      ),       // body Column
     );
   }
 
