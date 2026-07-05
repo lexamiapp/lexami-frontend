@@ -15,11 +15,12 @@ class ConfigService {
   // In-APK fallback defaults — used only if Remote Config fetch fails.
   // Swap razorpay_key to rzp_live_... in Firebase Console when going live —
   // no new APK build required.
-  // Keys are stored in Firebase Remote Config only — never hardcode secrets here.
-  // Set values in Firebase Console → Remote Config before releasing.
+  // All secrets come from Firebase Remote Config — nothing sensitive here.
+  // Before first run, set these in Firebase Console → Remote Config:
+  //   gemini_api_key, razorpay_key, daily_ai_quota, beta_mode, backend_url
   static const _defaults = <String, dynamic>{
     'gemini_api_key': '',
-    'razorpay_key':   'rzp_test_Rxpb0Qus5SVk7z',
+    'razorpay_key':   '',
     'daily_ai_quota': 10,
     'beta_mode':      true,
     'backend_url':    'https://lexami-backend-d3t5.onrender.com',
