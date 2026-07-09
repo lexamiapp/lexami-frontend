@@ -64,10 +64,8 @@ class GeminiService {
       'gemini-1.5-flash',        // Stable fast fallback
     ];
     List<String> errors = [];
-    int modelCount = 0;
 
     for (var modelName in modelsToTry) {
-      modelCount++;
       try {
         final currentModel = _getModel(modelName);
         // 45s timeout — complex legal analysis can take time on free tier

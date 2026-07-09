@@ -22,7 +22,6 @@ class _MyCasesScreenState extends State<MyCasesScreen> with SingleTickerProvider
   final _cnrController = TextEditingController();
   String _selectedType = 'Divorce';
   String _selectedStatus = 'Pending';
-  String _filterStatus = 'All';
   bool _isSavingCase = false;
 
   late TabController _tabController;

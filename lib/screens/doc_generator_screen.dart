@@ -17,7 +17,6 @@ import 'package:go_router/go_router.dart';
 import '../widgets/shimmer_loader.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'dart:async';
-import 'package:docx_template/docx_template.dart';
 import 'package:signature/signature.dart';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
@@ -64,10 +63,6 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
   );
   Uint8List? _signatureImage;
   bool _isSigning = false;
-
-  // OCR
-  bool _isParsingDoc = false;
-  String? _ocrResult;
 
   final Map<String, String> _indianLanguages = {
     'hi': 'Hindi (हिन्दी)',
@@ -996,7 +991,6 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
     """;
 
     try {
-      final gemini = Provider.of<GeminiService>(context, listen: false);
       final firestore = Provider.of<FirestoreService>(context, listen: false);
       final auth = Provider.of<AuthService>(context, listen: false);
 
@@ -1778,14 +1772,6 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
     try {
       // Basic text extraction for Word file.
       // In a real scenario, we'd use a more complex template.
-      final docx = DocxTemplate.fromBytes(await _getEmptyDocx());
-      
-      // Since DocxTemplate is for filling templates, and we are generating dynamic content,
-      // a better way for "Export to Word" from Markdown is often to create a Blob or simple RTF.
-      // For this implementation, we will use Printing to share/save as a Word-compatible format if possible,
-      // but standard approach is usually just a simple text file with .doc extension or RTF.
-      
-      // Let's create a simple HTML string and convert if needed, or just use the generated draft text.
       final content = _generatedDraft;
       
       if (kIsWeb) {
@@ -1800,12 +1786,6 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Word export failed: $e')));
     }
-  }
-
-  Future<List<int>> _getEmptyDocx() async {
-    // This would typically return a minimal empty docx byte array.
-    // For now, we'll skip the template filling and do a direct file write.
-    return [];
   }
 
   Future<void> _scheduleFilingReminder() async {
@@ -1853,66 +1833,6 @@ class _DocGeneratorScreenState extends State<DocGeneratorScreen> {
         }
       }
     });
-  }
-
-  Future<void> _scanDocument() async {
-    final result = await FilePicker.platform.pickFiles(type: FileType.image);
-    if (result == null || result.files.single.bytes == null) return;
-
-    setState(() => _isParsingDoc = true);
-    try {
-      final gemini = Provider.of<GeminiService>(context, listen: false);
-      final bytes = result.files.single.bytes!;
-      // Hardcoded mime for demo, in real life we'd use extension
-      final ocrText = await gemini.parseDocumentImage(bytes, 'image/jpeg');
-      
-      if (mounted) {
-        setState(() {
-          _ocrResult = ocrText;
-          _isParsingDoc = false;
-        });
-        
-        showDialog(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('OCR Scan Complete'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(LucideIcons.checkCircle, color: Colors.green, size: 48),
-                  const SizedBox(height: 16),
-                  const Text('We found some details in your document. Would you like to use them?', textAlign: TextAlign.center),
-                  const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(12)),
-                    child: Text(ocrText, style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('NO, I\'LL TYPE')),
-              ElevatedButton(
-                onPressed: () {
-                  // Basic mapping logic
-                  if (ocrText.contains('Name:')) {
-                    // This is just a simulation. In production, we'd use a regex or a 2nd AI call for mapping.
-                  }
-                  Navigator.pop(context);
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Details buffered for pre-filling!')));
-                }, 
-                child: const Text('YES, PRE-FILL'),
-              ),
-            ],
-          ),
-        );
-      }
-    } catch (e) {
-      setState(() => _isParsingDoc = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Scan failed: $e')));
-    }
   }
 
   Future<void> _runFormattingCheck() async {

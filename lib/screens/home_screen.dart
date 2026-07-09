@@ -11,7 +11,6 @@ import '../widgets/premium_upgrade_sheet.dart';
 import '../services/auth_service.dart';
 import '../services/firestore_service.dart';
 import '../services/quota_service.dart';
-import '../services/config_service.dart';
 import '../models/user_profile.dart';
 
 class HomeScreen extends StatelessWidget {

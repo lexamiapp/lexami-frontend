@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'dart:convert';
 import 'dart:async';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter/material.dart';
@@ -15,7 +14,6 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import '../services/firestore_service.dart';
 import '../services/auth_service.dart';
-import 'package:http/http.dart' as http;
 import '../widgets/evidence_selector.dart';
 import '../models/advisor.dart';
 import '../models/analysis_history.dart';
@@ -24,8 +22,6 @@ import '../widgets/shimmer_loader.dart';
 import '../widgets/premium_upgrade_sheet.dart';
 import '../widgets/case_selector_widget.dart';
 import '../models/legal_case.dart';
-import 'package:http_parser/http_parser.dart';
-
 class AiMatchScreen extends StatefulWidget {
   const AiMatchScreen({super.key});
 

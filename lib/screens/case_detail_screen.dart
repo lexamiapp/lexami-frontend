@@ -36,7 +36,6 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
   bool _isSummarizing = false;
   String? _aiSummary;
   bool _isPredicting = false;
-  String? _predictionResult;
   bool _isFetchingPrecedents = false;
   bool _isScanning = false;
 
@@ -48,7 +47,6 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
   final _budgetController = TextEditingController();
   final _expenseTitleController = TextEditingController();
   final _expenseAmountController = TextEditingController();
-  final String _selectedCategory = 'Advocate Fee';
   bool _isAnalyzingBudget = false;
 
   // --- Witness State ---

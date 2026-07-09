@@ -944,7 +944,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _buildProfessionalStatusCard() {
     final state = _profile!.professionalState;
-    final accent = _profile!.roleAccentColor;
     final role = _profile!.roleDisplayName;
 
     if (state == ProfessionalState.unsubmitted) {
