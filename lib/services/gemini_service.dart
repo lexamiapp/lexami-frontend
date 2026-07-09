@@ -27,8 +27,17 @@ class GeminiService {
     _apiKey = apiKey.trim();
   }
 
-  GenerativeModel _getModel(String name) =>
-      _modelCache.putIfAbsent(name, () => GenerativeModel(model: name, apiKey: _apiKey));
+  GenerativeModel _getModel(String name) {
+    // Always use the latest key from Remote Config — handles key rotation/restore
+    // without needing an app restart.
+    final latestKey = ConfigService.geminiApiKey.trim();
+    if (latestKey.isNotEmpty && latestKey != _apiKey) {
+      _apiKey = latestKey;
+      _modelCache.clear(); // old models used the previous key — discard them
+    }
+    return _modelCache.putIfAbsent(
+        name, () => GenerativeModel(model: name, apiKey: _apiKey));
+  }
 
   /// Atomically checks quota and records one call. Throws [QuotaExceededException]
   /// if the daily limit is reached. Uses a single Firestore transaction to
@@ -83,7 +92,13 @@ class GeminiService {
       errors.add('Backend Error: $e');
     }
 
-    return 'AI Error: All models failed.\n' + errors.map((e) => '• $e').join('\n');
+    // Detect billing/quota error so callers can show a clearer message
+    final allErrors = errors.join(' ').toLowerCase();
+    if (allErrors.contains('credit') || allErrors.contains('quota') ||
+        allErrors.contains('billing') || allErrors.contains('payment')) {
+      throw Exception('AI service is temporarily unavailable due to API quota limits. Please try again later.');
+    }
+    throw Exception('AI Error: All models failed.\n' + errors.map((e) => '• $e').join('\n'));
   }
 
   /// Ultimate fallback: Call the Node.js backend (lexami-backend)
